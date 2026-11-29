@@ -312,9 +312,18 @@ export interface CameraControlsConfig {
    *  zoom out beyond that — e.g. fitting the city into a small canvas
    *  sub-rect via `setCameraFlatView`. */
   maxDistance?: number;
+  /** How quickly the camera eases into a pose in the grown (3D) view: leaving
+   *  the flat map, re-framing to a new `safeArea`, or a `rotateCameraTo` /
+   *  `tiltCameraTo` move. An exponential rate per second, so higher is
+   *  faster. Default: 7, which settles in about half a second; 2.5 takes
+   *  about a second and a half. */
+  transitionRate?: number;
 }
 
-export const DEFAULT_CAMERA_CONTROLS: Required<Omit<CameraControlsConfig, 'panSpeed' | 'rotateSpeed' | 'zoomSpeed' | 'minDistance' | 'maxDistance'>> & Pick<CameraControlsConfig, 'panSpeed' | 'rotateSpeed' | 'zoomSpeed' | 'minDistance' | 'maxDistance'> = {
+/** Default {@link CameraControlsConfig.transitionRate}. */
+const DEFAULT_TRANSITION_RATE = 7;
+
+export const DEFAULT_CAMERA_CONTROLS: Required<Omit<CameraControlsConfig, 'panSpeed' | 'rotateSpeed' | 'zoomSpeed' | 'minDistance' | 'maxDistance' | 'transitionRate'>> & Pick<CameraControlsConfig, 'panSpeed' | 'rotateSpeed' | 'zoomSpeed' | 'minDistance' | 'maxDistance' | 'transitionRate'> = {
   leftDrag: 'pan',
   rightDrag: 'rotate',
   middleDrag: 'zoom',
@@ -525,6 +534,12 @@ const AnimatedCamera = React.memo(function AnimatedCamera({
   const controlsConfig = useMemo(
     () => ({ ...DEFAULT_CAMERA_CONTROLS, ...cameraControls }),
     [cameraControls],
+  );
+  // Read through a ref so the frame loop always sees the latest rate.
+  const transitionRateRef = useRef(DEFAULT_TRANSITION_RATE);
+  transitionRateRef.current = Math.max(
+    0.1,
+    cameraControls?.transitionRate ?? DEFAULT_TRANSITION_RATE,
   );
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const controlsRef = useRef<any>(null);
@@ -1429,7 +1444,7 @@ const AnimatedCamera = React.memo(function AnimatedCamera({
           // derived from target + offset — no independent drift, no yaw wobble.
           // When already at held, lerp snaps to it, so this still defeats the seed
           // every frame like a hard re-assert.
-          const a = 1 - Math.exp(-7 * delta);
+          const a = 1 - Math.exp(-transitionRateRef.current * delta);
           const lerp = (cur: number, to: number) => {
             if (Math.abs(to - cur) < 0.01) return to;
             needsFrame = true; // still easing toward the held pose
@@ -1457,7 +1472,7 @@ const AnimatedCamera = React.memo(function AnimatedCamera({
           perspCam.far = reach * 1.5;
           perspCam.updateProjectionMatrix();
         }
-        const a = 1 - Math.exp(-7 * delta);
+        const a = 1 - Math.exp(-transitionRateRef.current * delta);
         const lerp = (cur: number, to: number) => {
           if (Math.abs(to - cur) < 0.01) return to;
           needsFrame = true; // still easing toward the framed 3D pose
