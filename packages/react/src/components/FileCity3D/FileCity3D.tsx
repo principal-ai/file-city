@@ -318,12 +318,18 @@ export interface CameraControlsConfig {
    *  faster. Default: 7, which settles in about half a second; 2.5 takes
    *  about a second and a half. */
   transitionRate?: number;
+  /** Length, in ms, of the move from the flat map into the grown (3D) view.
+   *  When set, that move is a timed ease-in-out swing along an arc: it starts
+   *  and ends gently and takes exactly this long. When unset (the default) it
+   *  uses the `transitionRate` ease, which covers most of the distance at
+   *  once and then settles. */
+  flatExitDuration?: number;
 }
 
 /** Default {@link CameraControlsConfig.transitionRate}. */
 const DEFAULT_TRANSITION_RATE = 7;
 
-export const DEFAULT_CAMERA_CONTROLS: Required<Omit<CameraControlsConfig, 'panSpeed' | 'rotateSpeed' | 'zoomSpeed' | 'minDistance' | 'maxDistance' | 'transitionRate'>> & Pick<CameraControlsConfig, 'panSpeed' | 'rotateSpeed' | 'zoomSpeed' | 'minDistance' | 'maxDistance' | 'transitionRate'> = {
+export const DEFAULT_CAMERA_CONTROLS: Required<Omit<CameraControlsConfig, 'panSpeed' | 'rotateSpeed' | 'zoomSpeed' | 'minDistance' | 'maxDistance' | 'transitionRate' | 'flatExitDuration'>> & Pick<CameraControlsConfig, 'panSpeed' | 'rotateSpeed' | 'zoomSpeed' | 'minDistance' | 'maxDistance' | 'transitionRate' | 'flatExitDuration'> = {
   leftDrag: 'pan',
   rightDrag: 'rotate',
   middleDrag: 'zoom',
@@ -535,6 +541,18 @@ const AnimatedCamera = React.memo(function AnimatedCamera({
     () => ({ ...DEFAULT_CAMERA_CONTROLS, ...cameraControls }),
     [cameraControls],
   );
+  // The timed flat -> 3D swing, when `flatExitDuration` asks for one. Captured
+  // as the city leaves the flat view; the grown owner plays it out and then
+  // returns to its usual ease.
+  const flatExitDurationRef = useRef<number | undefined>(undefined);
+  flatExitDurationRef.current = cameraControls?.flatExitDuration;
+  const flatExitRef = useRef<{
+    startTime: number;
+    duration: number;
+    look: { x: number; y: number; z: number };
+    distance: number;
+    polar: number;
+  } | null>(null);
   // Read through a ref so the frame loop always sees the latest rate.
   const transitionRateRef = useRef(DEFAULT_TRANSITION_RATE);
   transitionRateRef.current = Math.max(
@@ -960,6 +978,26 @@ const AnimatedCamera = React.memo(function AnimatedCamera({
     if (!isFlatChanged) return;
 
     prevIsFlatRef.current = isFlat;
+
+    // Leaving the flat view with a timed exit: remember where the camera is, as
+    // a look-at point plus a distance and tilt, for the grown owner to swing from.
+    const exitDuration = flatExitDurationRef.current;
+    if (!isFlat && !focusTarget && exitDuration && exitDuration > 0 && controlsRef.current) {
+      const t = controlsRef.current.target;
+      const ox = camera.position.x - t.x;
+      const oy = camera.position.y - t.y;
+      const oz = camera.position.z - t.z;
+      const distance = Math.hypot(ox, oy, oz);
+      flatExitRef.current = {
+        startTime: performance.now(),
+        duration: exitDuration,
+        look: { x: t.x, y: t.y, z: t.z },
+        distance,
+        polar: distance > 0 ? Math.acos(Math.min(1, Math.max(-1, oy / distance))) : 0,
+      };
+    } else {
+      flatExitRef.current = null;
+    }
 
     // Calculate target position for 3D view. The grown overview frames through
     // compute3DPose so it lands in the safe-area inner rect, not the full canvas.
@@ -1437,6 +1475,7 @@ const AnimatedCamera = React.memo(function AnimatedCamera({
     // and during a focus (the close-up is spring-driven below).
     else if (!isFlat && !draggingRef.current && !focusTargetRef.current) {
       if (userInteractingRef.current) {
+        flatExitRef.current = null; // a takeover ends the timed exit
         const h = held3DPoseRef.current;
         if (h) {
           // Ease toward the held pose (so a rotate/tilt animates smoothly) and
@@ -1472,25 +1511,61 @@ const AnimatedCamera = React.memo(function AnimatedCamera({
           perspCam.far = reach * 1.5;
           perspCam.updateProjectionMatrix();
         }
-        const a = 1 - Math.exp(-transitionRateRef.current * delta);
-        const lerp = (cur: number, to: number) => {
-          if (Math.abs(to - cur) < 0.01) return to;
-          needsFrame = true; // still easing toward the framed 3D pose
-          return cur + (to - cur) * a;
-        };
-        // Ease the look-at AND the rig offset (camera relative to target). Deriving
-        // the camera from target + offset — rather than lerping its absolute
-        // position independently — pins the azimuth, so the tilt eases in without a
-        // yaw wobble (the same reasoning as the flat owner's strictly-above trick).
-        const tx = lerp(controlsRef.current.target.x, pose.lookX);
-        const ty = lerp(controlsRef.current.target.y, pose.lookY);
-        const tz = lerp(controlsRef.current.target.z, pose.lookZ);
-        const ox = lerp(camera.position.x - controlsRef.current.target.x, pose.camX - pose.lookX);
-        const oy = lerp(camera.position.y - controlsRef.current.target.y, pose.camY - pose.lookY);
-        const oz = lerp(camera.position.z - controlsRef.current.target.z, pose.camZ - pose.lookZ);
-        controlsRef.current.target.set(tx, ty, tz);
-        camera.position.set(tx + ox, ty + oy, tz + oz);
-        controlsRef.current.update();
+        const exit = flatExitRef.current;
+        if (exit) {
+          // Timed flat -> 3D exit. Swing the camera along an arc: the look-at
+          // point, the distance and the tilt each run from where the flat view
+          // left them to the framed pose, on one ease-in-out clock. Interpolating
+          // tilt and distance (rather than the camera's x/y/z) is what keeps the
+          // start gentle: a straight line out from directly overhead turns the
+          // view fastest in its first moments.
+          const p = Math.min(1, (performance.now() - exit.startTime) / exit.duration);
+          const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+          const toX = pose.camX - pose.lookX;
+          const toY = pose.camY - pose.lookY;
+          const toZ = pose.camZ - pose.lookZ;
+          const toDistance = Math.hypot(toX, toY, toZ);
+          const toPolar =
+            toDistance > 0 ? Math.acos(Math.min(1, Math.max(-1, toY / toDistance))) : 0;
+          // The flat view looks straight down, where azimuth is undefined, so the
+          // arc takes the framed pose's azimuth throughout.
+          const azimuth = Math.atan2(toX, toZ);
+          const distance = exit.distance + (toDistance - exit.distance) * e;
+          const polar = exit.polar + (toPolar - exit.polar) * e;
+          const tx = exit.look.x + (pose.lookX - exit.look.x) * e;
+          const ty = exit.look.y + (pose.lookY - exit.look.y) * e;
+          const tz = exit.look.z + (pose.lookZ - exit.look.z) * e;
+          const horizontal = distance * Math.sin(polar);
+          controlsRef.current.target.set(tx, ty, tz);
+          camera.position.set(
+            tx + horizontal * Math.sin(azimuth),
+            ty + distance * Math.cos(polar),
+            tz + horizontal * Math.cos(azimuth),
+          );
+          controlsRef.current.update();
+          if (p < 1) needsFrame = true;
+          else flatExitRef.current = null;
+        } else {
+          const a = 1 - Math.exp(-transitionRateRef.current * delta);
+          const lerp = (cur: number, to: number) => {
+            if (Math.abs(to - cur) < 0.01) return to;
+            needsFrame = true; // still easing toward the framed 3D pose
+            return cur + (to - cur) * a;
+          };
+          // Ease the look-at AND the rig offset (camera relative to target). Deriving
+          // the camera from target + offset — rather than lerping its absolute
+          // position independently — pins the azimuth, so the tilt eases in without a
+          // yaw wobble (the same reasoning as the flat owner's strictly-above trick).
+          const tx = lerp(controlsRef.current.target.x, pose.lookX);
+          const ty = lerp(controlsRef.current.target.y, pose.lookY);
+          const tz = lerp(controlsRef.current.target.z, pose.lookZ);
+          const ox = lerp(camera.position.x - controlsRef.current.target.x, pose.camX - pose.lookX);
+          const oy = lerp(camera.position.y - controlsRef.current.target.y, pose.camY - pose.lookY);
+          const oz = lerp(camera.position.z - controlsRef.current.target.z, pose.camZ - pose.lookZ);
+          controlsRef.current.target.set(tx, ty, tz);
+          camera.position.set(tx + ox, ty + oy, tz + oz);
+          controlsRef.current.update();
+        }
         // Seed the held pose from the framed pose, so a later takeover holds from
         // here, and keep the spring's stored value in step for a focus / 3D->2D move.
         held3DPoseRef.current = {
