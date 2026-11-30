@@ -319,8 +319,9 @@ export interface CameraControlsConfig {
    *  about a second and a half. */
   transitionRate?: number;
   /** Length, in ms, of the move from the flat map into the grown (3D) view.
-   *  When set, that move is a timed ease-in-out swing along an arc: it starts
-   *  and ends gently and takes exactly this long. When unset (the default) it
+   *  When set, that move is a timed swing along an arc on a sine ease-in-out:
+   *  it starts and ends gently, pans steadily between, and takes exactly this
+   *  long. When unset (the default) it
    *  uses the `transitionRate` ease, which covers most of the distance at
    *  once and then settles. */
   flatExitDuration?: number;
@@ -1520,7 +1521,10 @@ const AnimatedCamera = React.memo(function AnimatedCamera({
           // start gentle: a straight line out from directly overhead turns the
           // view fastest in its first moments.
           const p = Math.min(1, (performance.now() - exit.startTime) / exit.duration);
-          const e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
+          // Sine ease-in-out: the gentlest of the standard curves through its
+          // middle (peak speed about 1.6x the average, against 3x for a cubic),
+          // so the swing reads as a steady pan rather than a pause and a flip.
+          const e = (1 - Math.cos(Math.PI * p)) / 2;
           const toX = pose.camX - pose.lookX;
           const toY = pose.camY - pose.lookY;
           const toZ = pose.camZ - pose.lookZ;
