@@ -22,6 +22,7 @@ import type {
 } from '@principal-ai/file-city-builder';
 import * as THREE from 'three';
 import type { ThreeElements } from '@react-three/fiber';
+import { getLayerMatchesForPath } from '../../utils/highlightLayerMatching';
 
 declare module 'react' {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -219,44 +220,6 @@ function getConfigForFile(building: CityBuilding): FileConfigResult {
 
 function getColorForFile(building: CityBuilding): string {
   return getConfigForFile(building).color;
-}
-
-interface LayerMatch {
-  layer: HighlightLayer;
-  item: LayerItem;
-  color: string;
-  opacity: number;
-  borderWidth?: number;
-  renderStrategy: LayerRenderStrategy;
-}
-
-function getLayerMatchesForPath(
-  path: string,
-  layers: HighlightLayer[],
-): LayerMatch[] {
-  const matches: LayerMatch[] = [];
-  for (const layer of layers) {
-    if (!layer.enabled) continue;
-    for (const item of layer.items) {
-      let isMatch = false;
-      if (item.type === 'file' && item.path === path) {
-        isMatch = true;
-      } else if (item.type === 'directory' && (path === item.path || path.startsWith(item.path + '/'))) {
-        isMatch = true;
-      }
-      if (isMatch) {
-        matches.push({
-          layer,
-          item,
-          color: layer.color,
-          opacity: layer.opacity ?? 1,
-          borderWidth: layer.borderWidth,
-          renderStrategy: item.renderStrategy || 'border',
-        });
-      }
-    }
-  }
-  return matches.sort((a, b) => (b.layer.priority ?? 0) - (a.layer.priority ?? 0));
 }
 
 function getHighlightForPath(
@@ -1266,7 +1229,10 @@ interface AnimatedIconProps {
   cityDim: number;
 }
 
-function AnimatedIcon({
+const noRaycast = () => null;
+
+/** Memoised: a city has one of these for each file with an icon, and most renders change none. */
+const AnimatedIcon = React.memo(function AnimatedIcon({
   x, z, targetHeight, iconSize, texture, opacity, growProgress, cityDim,
 }: AnimatedIconProps) {
   const meshRef = useRef<THREE.Mesh>(null);
@@ -1315,7 +1281,7 @@ function AnimatedIcon({
       ref={meshRef}
       position={[x, 0, z]}
       scale={[iconSize, iconSize, 1]}
-      raycast={() => null}
+      raycast={noRaycast}
     >
       <planeGeometry args={[1, 1]} />
       <meshBasicMaterial
@@ -1329,7 +1295,7 @@ function AnimatedIcon({
       />
     </mesh>
   );
-}
+});
 
 function BuildingIcons({
   buildings,
@@ -1492,7 +1458,11 @@ interface DistrictFloorProps {
   appearingProgress?: number;
 }
 
-function DistrictFloor({ district, centerOffset, highlightColor, growProgress, appearingProgress = 0 }: DistrictFloorProps) {
+/**
+ * A directory's label. Its outline is drawn by DistrictOutlines, with every other directory's.
+ * Memoised: a city has one of these for each directory, and most renders of the city change none.
+ */
+const DistrictFloor = React.memo(function DistrictFloor({ district, centerOffset, highlightColor, growProgress, appearingProgress = 0 }: DistrictFloorProps) {
   const { worldBounds } = district;
   const width = worldBounds.maxX - worldBounds.minX;
   const depth = worldBounds.maxZ - worldBounds.minZ;
@@ -1500,14 +1470,8 @@ function DistrictFloor({ district, centerOffset, highlightColor, growProgress, a
   const centerZ = (worldBounds.minZ + worldBounds.maxZ) / 2 - centerOffset.z;
 
   const dirName = district.path.split('/').pop() || district.path;
-  const pathDepth = district.path.split('/').length;
-  const floorY = -5 - pathDepth * 0.1;
 
-  const accentColor = '#22d3ee';
-  const borderColor = appearingProgress > 0
-    ? (highlightColor || accentColor)
-    : (highlightColor || '#475569');
-  const lineWidth = (highlightColor || appearingProgress > 0) ? 3 : 1;
+  const accentColor = DISTRICT_ACCENT_COLOR;
   const labelColor = appearingProgress > 0
     ? (highlightColor || accentColor)
     : (highlightColor || '#cbd5e1');
@@ -1538,11 +1502,6 @@ function DistrictFloor({ district, centerOffset, highlightColor, growProgress, a
 
   return (
     <group position={[centerX, 0, centerZ]}>
-      <lineSegments rotation={[-Math.PI / 2, 0, 0]} position={[0, floorY, 0]} renderOrder={-1}>
-        <edgesGeometry args={[new THREE.PlaneGeometry(width, depth)]} attach="geometry" />
-        <lineBasicMaterial color={borderColor} linewidth={lineWidth} depthWrite={false} />
-      </lineSegments>
-
       <group position={[0, textY, finalTextZ]} scale={[labelScale, labelScale, labelScale]}>
         <Text
           rotation={[textRotationX, 0, 0]}
@@ -1557,6 +1516,69 @@ function DistrictFloor({ district, centerOffset, highlightColor, growProgress, a
         </Text>
       </group>
     </group>
+  );
+});
+
+const DISTRICT_ACCENT_COLOR = '#22d3ee';
+const DISTRICT_BORDER_COLOR = '#475569';
+
+interface DistrictOutlinesProps {
+  districts: CityDistrict[];
+  centerOffset: { x: number; z: number };
+  /** The highlight colour of each directory that has one, by path. */
+  highlightColors: Map<string, string>;
+  appearingProgress?: Record<string, number>;
+}
+
+/**
+ * The outline of every directory, as one set of line segments: one draw for the city, where a
+ * line object for each directory is one draw for each, on every frame.
+ */
+function DistrictOutlines({ districts, centerOffset, highlightColors, appearingProgress }: DistrictOutlinesProps) {
+  const invalidate = useThree((s) => s.invalidate);
+
+  const geometry = useMemo(() => {
+    // Four sides to a directory, two ends to a side, three numbers to an end.
+    const positions = new Float32Array(districts.length * 24);
+    districts.forEach((district, index) => {
+      const { minX, maxX, minZ, maxZ } = district.worldBounds;
+      const x0 = minX - centerOffset.x;
+      const x1 = maxX - centerOffset.x;
+      const z0 = minZ - centerOffset.z;
+      const z1 = maxZ - centerOffset.z;
+      const y = -5 - district.path.split('/').length * 0.1;
+      positions.set(
+        [x0, y, z0, x1, y, z0, x1, y, z0, x1, y, z1, x1, y, z1, x0, y, z1, x0, y, z1, x0, y, z0],
+        index * 24,
+      );
+    });
+    const made = new THREE.BufferGeometry();
+    made.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    made.setAttribute('color', new THREE.BufferAttribute(new Float32Array(districts.length * 24), 3));
+    return made;
+  }, [districts, centerOffset]);
+
+  useEffect(() => () => geometry.dispose(), [geometry]);
+
+  useLayoutEffect(() => {
+    const colors = geometry.getAttribute('color') as THREE.BufferAttribute;
+    const color = new THREE.Color();
+    districts.forEach((district, index) => {
+      const highlight = highlightColors.get(district.path);
+      const appearing = (appearingProgress?.[district.path] ?? 0) > 0;
+      color.set(highlight || (appearing ? DISTRICT_ACCENT_COLOR : DISTRICT_BORDER_COLOR));
+      for (let vertex = 0; vertex < 8; vertex++) colors.setXYZ(index * 8 + vertex, color.r, color.g, color.b);
+    });
+    colors.needsUpdate = true;
+    invalidate();
+  }, [geometry, districts, highlightColors, appearingProgress, invalidate]);
+
+  if (districts.length === 0) return null;
+
+  return (
+    <lineSegments geometry={geometry} renderOrder={-1} frustumCulled={false}>
+      <lineBasicMaterial vertexColors depthWrite={false} />
+    </lineSegments>
   );
 }
 
@@ -2020,42 +2042,47 @@ export function CityContent({
 
   const displayBuildings = useMemo(() => cityData.buildings, [cityData.buildings]);
 
+  // The colour a layer gives each directory it names: the first enabled layer to name it wins.
+  const layerDistrictColors = useMemo(() => {
+    const colors = new Map<string, string>();
+    for (const layer of highlightLayers) {
+      if (!layer.enabled) continue;
+      for (const item of layer.items) {
+        if (item.type === 'directory' && !colors.has(item.path)) colors.set(item.path, layer.color);
+      }
+    }
+    return colors;
+  }, [highlightLayers]);
+
+  // The same, with the focused directory in its focus colour.
+  const districtColors = useMemo(() => {
+    if (!buildingFocusDirectory || !buildingFocusColor) return layerDistrictColors;
+    return new Map(layerDistrictColors).set(buildingFocusDirectory, buildingFocusColor);
+  }, [layerDistrictColors, buildingFocusDirectory, buildingFocusColor]);
+
   const ox = positionOffset.x;
   const oz = positionOffset.z;
 
   return (
     <group position={[ox, 0, oz]}>
-      {cityData.districts.map(district => {
-        const isFocused = buildingFocusDirectory
-          ? district.path === buildingFocusDirectory
-          : false;
+      <DistrictOutlines
+        districts={cityData.districts}
+        centerOffset={centerOffset}
+        highlightColors={districtColors}
+        appearingProgress={districtAppearingProgress}
+      />
 
-        let highlightLayerColor: string | null = null;
-        for (const layer of highlightLayers) {
-          if (!layer.enabled) continue;
-          for (const item of layer.items) {
-            if (item.type === 'directory' && item.path === district.path) {
-              highlightLayerColor = layer.color;
-              break;
-            }
-          }
-          if (highlightLayerColor) break;
-        }
-
-        const districtColor = (isFocused && buildingFocusColor) ? buildingFocusColor : highlightLayerColor;
-
-        return (
-          <DistrictFloor
-            key={district.path}
-            district={district}
-            centerOffset={centerOffset}
-            opacity={1}
-            highlightColor={districtColor}
-            growProgress={growProgress}
-            appearingProgress={districtAppearingProgress?.[district.path] ?? 0}
-          />
-        );
-      })}
+      {cityData.districts.map(district => (
+        <DistrictFloor
+          key={district.path}
+          district={district}
+          centerOffset={centerOffset}
+          opacity={1}
+          highlightColor={districtColors.get(district.path) ?? null}
+          growProgress={growProgress}
+          appearingProgress={districtAppearingProgress?.[district.path] ?? 0}
+        />
+      ))}
 
       <InstancedBuildings
         buildings={displayBuildings}
