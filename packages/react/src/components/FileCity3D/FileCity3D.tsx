@@ -26,6 +26,7 @@ import type { ThreeElements } from '@react-three/fiber';
 import { resolveVisualizationIntent } from '../../utils/visualizationResolution';
 import { computeCityLabelAnchor, padBoundsForLabel } from '../../utils/cityLabelPlacement';
 import { resolveSourceOffsets, computeGlobalBounds } from '../../utils/citySourceLayout';
+import { DEFAULT_MAX_GROW_DURATION_MS, DEFAULT_STAGGER_DELAY_MS } from '../../utils/growTiming';
 import { CityContent } from './CityContent';
 import { CityLights } from './CityLights';
 
@@ -125,7 +126,16 @@ export interface AnimationConfig {
    * the ripple manually via `staggerDelay`.
    */
   growDuration?: number;
-  /** Stagger delay between buildings in ms */
+  /**
+   * Longest time (ms) the grow ripple may take when it is paced by
+   * `staggerDelay`. A fixed gap between buildings makes the ripple as long as
+   * the city is large (two minutes for 8,000 files at 15 ms), so past this
+   * length the gap shrinks instead and a large city ripples faster, not longer.
+   * Small cities are unaffected. Defaults to 3000; `null` or `0` removes the
+   * limit. Ignored when `growDuration` is set.
+   */
+  maxGrowDuration?: number | null;
+  /** Stagger delay between buildings in ms (see `maxGrowDuration`) */
   staggerDelay?: number;
   /** Spring tension (higher = faster/snappier) */
   tension?: number;
@@ -202,9 +212,11 @@ const DEFAULT_ANIMATION: AnimationConfig = {
   startFlat: false,
   autoStartDelay: 500,
   // growDuration is intentionally unset: by default the ripple is paced by
-  // staggerDelay. Set growDuration on the `animation` prop to instead target a
-  // fixed total time for the whole city to finish growing.
-  staggerDelay: 15,
+  // staggerDelay, up to maxGrowDuration in all. Set growDuration on the
+  // `animation` prop to instead target a fixed total time for the whole city
+  // to finish growing.
+  staggerDelay: DEFAULT_STAGGER_DELAY_MS,
+  maxGrowDuration: DEFAULT_MAX_GROW_DURATION_MS,
   tension: 120,
   friction: 14,
 };

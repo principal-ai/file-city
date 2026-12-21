@@ -21,8 +21,10 @@ import type {
   LayerRenderStrategy,
 } from '@principal-ai/file-city-builder';
 import * as THREE from 'three';
+import { BatchedText, Text as TroikaText } from 'troika-three-text';
 import type { ThreeElements } from '@react-three/fiber';
 import { getLayerMatchesForPath } from '../../utils/highlightLayerMatching';
+import { computeSpringDuration, resolveStaggerDelay } from '../../utils/growTiming';
 
 declare module 'react' {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -48,6 +50,7 @@ export interface AnimationConfig {
   startFlat?: boolean;
   autoStartDelay?: number | null;
   growDuration?: number;
+  maxGrowDuration?: number | null;
   staggerDelay?: number;
   tension?: number;
   friction?: number;
@@ -93,21 +96,6 @@ function matchFlatPattern(path: string, patterns: FlatPattern[]): number | undef
     }
   }
   return undefined;
-}
-
-function computeSpringDuration(animationConfig: AnimationConfig): number {
-  const tension = animationConfig.tension || 120;
-  const friction = animationConfig.friction || 14;
-  return Math.sqrt(1 / (tension * 0.001)) * friction * 20;
-}
-
-function resolveStaggerDelay(animationConfig: AnimationConfig, buildingCount: number): number {
-  if (animationConfig.growDuration && animationConfig.growDuration > 0) {
-    const gaps = Math.max(1, buildingCount - 1);
-    const spread = animationConfig.growDuration - computeSpringDuration(animationConfig);
-    return Math.max(0, spread / gaps);
-  }
-  return animationConfig.staggerDelay ?? 15;
 }
 
 export function calculateBuildingHeight(
@@ -256,6 +244,45 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 // ============================================================================
+// Resting Instances
+// ============================================================================
+
+/**
+ * Lets a per-frame writer of instance matrices stand down while nothing it reads has changed.
+ *
+ * A frame is drawn for many reasons that move no building: the camera panning, a label appearing,
+ * the host re-rendering. Rewriting every instance on each of those frames, and uploading them all
+ * again, is most of the cost of a large city in motion.
+ *
+ * What a writer reads reaches it in three ways, and each one ends the rest:
+ * - props and the refs its own effects fill in, which change only when it renders;
+ * - an animation of its own still in flight, which it reports to `settle`;
+ * - values another writer leaves in a shared ref, which that writer counts in `versionRef`.
+ */
+function useInstanceRest(versionRef?: React.MutableRefObject<number>) {
+  const state = useRef({ rendered: true, animating: true, seenVersion: -1 });
+  // No dependencies: any render may have changed a prop that the writer reads.
+  useLayoutEffect(() => {
+    state.current.rendered = true;
+  });
+  return useMemo(
+    () => ({
+      isResting: () => {
+        const s = state.current;
+        return !s.rendered && !s.animating && (!versionRef || s.seenVersion === versionRef.current);
+      },
+      settle: (stillAnimating: boolean) => {
+        const s = state.current;
+        s.rendered = false;
+        s.animating = stillAnimating;
+        if (versionRef) s.seenVersion = versionRef.current;
+      },
+    }),
+    [versionRef],
+  );
+}
+
+// ============================================================================
 // Building Edges
 // ============================================================================
 
@@ -277,6 +304,8 @@ interface BuildingEdgesProps {
   springDuration: number;
   heightMultipliersRef: React.MutableRefObject<Float32Array | null>;
   hiddenRef?: React.MutableRefObject<Uint8Array | null>;
+  /** Counts the frames on which the buildings moved: the heights this reads have changed when it has. */
+  instanceVersionRef: React.MutableRefObject<number>;
 }
 
 function BuildingEdges({
@@ -287,9 +316,11 @@ function BuildingEdges({
   springDuration,
   heightMultipliersRef,
   hiddenRef,
+  instanceVersionRef,
 }: BuildingEdgesProps) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const startTimeRef = useRef<number | null>(null);
+  const rest = useInstanceRest(instanceVersionRef);
   const tempObject = useMemo(() => new THREE.Object3D(), []);
   const invalidate = useThree((s) => s.invalidate);
 
@@ -311,6 +342,7 @@ function BuildingEdges({
 
   useFrame(({ clock }) => {
     if (!meshRef.current || edgeData.length === 0) return;
+    if (rest.isResting()) return;
     if (startTimeRef.current === null && growProgress > 0) {
       startTimeRef.current = clock.elapsedTime * 1000;
     }
@@ -354,6 +386,7 @@ function BuildingEdges({
     });
 
     meshRef.current.instanceMatrix.needsUpdate = true;
+    rest.settle(stillAnimating);
     if (stillAnimating) invalidate();
   });
 
@@ -394,6 +427,8 @@ interface BorderHighlightsProps {
   baseOffset: number;
   springDuration: number;
   heightMultipliersRef: React.MutableRefObject<Float32Array | null>;
+  /** Counts the frames on which the buildings moved: the heights this reads have changed when it has. */
+  instanceVersionRef: React.MutableRefObject<number>;
   heightScaling: HeightScaling;
   linearScale: number;
   flatPatterns: FlatPattern[];
@@ -410,6 +445,7 @@ function BorderHighlights({
   baseOffset,
   springDuration,
   heightMultipliersRef,
+  instanceVersionRef,
   heightScaling,
   linearScale,
   flatPatterns,
@@ -418,6 +454,7 @@ function BorderHighlights({
 }: BorderHighlightsProps) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const startTimeRef = useRef<number | null>(null);
+  const rest = useInstanceRest(instanceVersionRef);
   const tempObject = useMemo(() => new THREE.Object3D(), []);
   const tempColor = useMemo(() => new THREE.Color(), []);
   const invalidate = useThree((s) => s.invalidate);
@@ -487,6 +524,7 @@ function BorderHighlights({
 
   useFrame(({ clock }) => {
     if (!meshRef.current || borderEdgeData.length === 0) return;
+    if (rest.isResting()) return;
     if (startTimeRef.current === null && growProgress > 0) {
       startTimeRef.current = clock.elapsedTime * 1000;
     }
@@ -540,6 +578,7 @@ function BorderHighlights({
     if (meshRef.current.instanceColor) {
       meshRef.current.instanceColor.needsUpdate = true;
     }
+    rest.settle(stillAnimating);
     if (stillAnimating) invalidate();
   });
 
@@ -791,6 +830,9 @@ function InstancedBuildings({
   const dimMultipliersRef = useRef<Float32Array | null>(null);
   const targetDimRef = useRef<Float32Array | null>(null);
   const hiddenRef = useRef<Uint8Array | null>(null);
+  // Counted up on each frame that moves the buildings, for the edges and borders that follow them.
+  const instanceVersionRef = useRef(0);
+  const rest = useInstanceRest();
 
   const hasActiveHighlightLayers = useMemo(() => {
     return visibilityLayers.some(layer => layer.enabled && layer.items.length > 0);
@@ -1024,6 +1066,14 @@ function InstancedBuildings({
       }
     }
 
+    // The whole-city dim above is a material value; the instances below only need rewriting
+    // when a building is moving or something they are built from has changed.
+    if (rest.isResting()) {
+      if (stillAnimating) invalidate();
+      return;
+    }
+    stillAnimating = false;
+
     if (startTimeRef.current === null && growProgress > 0) {
       startTimeRef.current = clock.elapsedTime * 1000;
     }
@@ -1105,8 +1155,21 @@ function InstancedBuildings({
       meshRef.current.instanceColor.needsUpdate = true;
     }
     meshRef.current.computeBoundingSphere();
-    if (stillAnimating) invalidate();
+    rest.settle(stillAnimating);
+    instanceVersionRef.current += 1;
+    // Always one frame more, whether or not anything is still moving: the edges and borders read
+    // these heights a frame behind, so the buildings' last move needs a frame for them to catch up.
+    invalidate();
   });
+
+  // Kept between renders, so the edges are not rebuilt from a new list on each one.
+  const edgeBuildings = useMemo(
+    () => buildingData.map(d => ({
+      width: d.width, depth: d.depth, fullHeight: d.fullHeight,
+      x: d.x, z: d.z, staggerDelayMs: d.staggerDelayMs, buildingIndex: d.index,
+    })),
+    [buildingData],
+  );
 
   const isPathUnderInteractiveFill = useCallback(
     (path: string) => interactiveFillDirs.some(dir => path === dir || path.startsWith(dir + '/')),
@@ -1166,16 +1229,14 @@ function InstancedBuildings({
       </instancedMesh>
 
       <BuildingEdges
-        buildings={buildingData.map(d => ({
-          width: d.width, depth: d.depth, fullHeight: d.fullHeight,
-          x: d.x, z: d.z, staggerDelayMs: d.staggerDelayMs, buildingIndex: d.index,
-        }))}
+        buildings={edgeBuildings}
         growProgress={growProgress}
         minHeight={minHeight}
         baseOffset={baseOffset}
         springDuration={springDuration}
         heightMultipliersRef={heightMultipliersRef}
         hiddenRef={hiddenRef}
+        instanceVersionRef={instanceVersionRef}
       />
 
       <BorderHighlights
@@ -1187,6 +1248,7 @@ function InstancedBuildings({
         baseOffset={baseOffset}
         springDuration={springDuration}
         heightMultipliersRef={heightMultipliersRef}
+        instanceVersionRef={instanceVersionRef}
         heightScaling={heightScaling}
         linearScale={linearScale}
         flatPatterns={flatPatterns}
@@ -1217,13 +1279,18 @@ interface BuildingIconsProps {
   cityDim?: number;
 }
 
-interface AnimatedIconProps {
+/** One icon in a batch: where it sits, how tall its building grows, and how big it is drawn. */
+interface IconInstance {
   x: number;
   z: number;
   targetHeight: number;
   iconSize: number;
+}
+
+interface IconBatchProps {
   texture: THREE.Texture;
   opacity: number;
+  instances: IconInstance[];
   growProgress: number;
   /** Whole-city alpha multiplier (0–1), eased per-frame toward full opacity. */
   cityDim: number;
@@ -1231,29 +1298,40 @@ interface AnimatedIconProps {
 
 const noRaycast = () => null;
 
-/** Memoised: a city has one of these for each file with an icon, and most renders change none. */
-const AnimatedIcon = React.memo(function AnimatedIcon({
-  x, z, targetHeight, iconSize, texture, opacity, growProgress, cityDim,
-}: AnimatedIconProps) {
-  const meshRef = useRef<THREE.Mesh>(null);
+const iconRotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+const iconPosition = new THREE.Vector3();
+const iconScale = new THREE.Vector3();
+const iconMatrix = new THREE.Matrix4();
+
+/**
+ * Every icon that shares a texture and an opacity, as one instanced mesh: one draw for the batch,
+ * where a mesh for each file is one draw for each, on every frame.
+ */
+function IconBatch({ texture, opacity, instances, growProgress, cityDim }: IconBatchProps) {
+  const meshRef = useRef<THREE.InstancedMesh>(null);
   const materialRef = useRef<THREE.MeshBasicMaterial>(null);
   const cityDimRef = useRef(1);
   const dimEaseRef = useRef<{ start: number; from: number; to: number } | null>(null);
   const invalidate = useThree((s) => s.invalidate);
 
-  useFrame(({ clock }) => {
-    if (!meshRef.current) return;
+  useLayoutEffect(() => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
     const minHeight = 0.3;
     const baseOffset = 0.2;
-    const height = growProgress * targetHeight + minHeight;
-    const buildingTop = height + baseOffset;
     const flatY = minHeight + baseOffset + 0.5;
-    const grownY = buildingTop + 0.5;
-    const yPosition = flatY + (grownY - flatY) * growProgress;
+    instances.forEach((instance, index) => {
+      const height = growProgress * instance.targetHeight + minHeight;
+      const grownY = height + baseOffset + 0.5;
+      iconPosition.set(instance.x, flatY + (grownY - flatY) * growProgress, instance.z);
+      iconScale.set(instance.iconSize, instance.iconSize, 1);
+      mesh.setMatrixAt(index, iconMatrix.compose(iconPosition, iconRotation, iconScale));
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    invalidate();
+  }, [instances, growProgress, invalidate]);
 
-    meshRef.current.position.y = yPosition;
-    meshRef.current.rotation.x = -Math.PI / 2;
-
+  useFrame(({ clock }) => {
     // Icon fade tracks the whole-city camera-focus dim (0.7s smoothstep), so
     // icons and buildings dim in lockstep instead of icons front-loading.
     let dimEased = cityDimRef.current;
@@ -1277,11 +1355,13 @@ const AnimatedIcon = React.memo(function AnimatedIcon({
   });
 
   return (
-    <mesh
+    <instancedMesh
       ref={meshRef}
-      position={[x, 0, z]}
-      scale={[iconSize, iconSize, 1]}
+      // An instanced mesh cannot grow, so a batch of a new size is a new mesh.
+      key={instances.length}
+      args={[undefined, undefined, instances.length]}
       raycast={noRaycast}
+      frustumCulled={false}
     >
       <planeGeometry args={[1, 1]} />
       <meshBasicMaterial
@@ -1293,9 +1373,9 @@ const AnimatedIcon = React.memo(function AnimatedIcon({
         depthWrite={false}
         side={THREE.DoubleSide}
       />
-    </mesh>
+    </instancedMesh>
   );
-});
+}
 
 function BuildingIcons({
   buildings,
@@ -1372,35 +1452,42 @@ function BuildingIcons({
     narrowedDirectories, hasModifiedFilesIsolation, modifiedFiles,
   ]);
 
+  // Icons that share a texture and an opacity draw together.
+  const batches = useMemo(() => {
+    const byKey = new Map<string, { texture: THREE.Texture; opacity: number; instances: IconInstance[] }>();
+    for (const { building, config, x, z, targetHeight, shouldDim } of buildingsWithIcons) {
+      const icon = config.icon!;
+      const texture = getIconTexture(icon.name, icon.color || '#ffffff');
+      if (!texture) continue;
+
+      const [width, , depth] = building.dimensions;
+      const minDimension = Math.min(width, depth);
+      const iconSize = minDimension * (icon.size || 0.6) * 1.7;
+      const opacity = shouldDim && isolationMode === 'transparent' ? 0.3 : 1;
+
+      const key = `${texture.uuid}:${opacity}`;
+      let batch = byKey.get(key);
+      if (!batch) {
+        batch = { texture, opacity, instances: [] };
+        byKey.set(key, batch);
+      }
+      batch.instances.push({ x, z, targetHeight, iconSize });
+    }
+    return Array.from(byKey, ([key, batch]) => ({ key, ...batch }));
+  }, [buildingsWithIcons, isolationMode]);
+
   return (
     <>
-      {buildingsWithIcons.map(
-        ({ building, config, x, z, targetHeight, shouldDim }) => {
-          const icon = config.icon!;
-          const texture = getIconTexture(icon.name, icon.color || '#ffffff');
-          if (!texture) return null;
-
-          const [width, , depth] = building.dimensions;
-          const minDimension = Math.min(width, depth);
-          const iconSize = minDimension * (icon.size || 0.6) * 1.7;
-
-          const opacity = shouldDim && isolationMode === 'transparent' ? 0.3 : 1;
-
-          return (
-            <AnimatedIcon
-              key={building.path}
-              x={x}
-              z={z}
-              targetHeight={targetHeight}
-              iconSize={iconSize}
-              texture={texture}
-              opacity={opacity}
-              growProgress={growProgress}
-              cityDim={cityDim}
-            />
-          );
-        },
-      )}
+      {batches.map(batch => (
+        <IconBatch
+          key={batch.key}
+          texture={batch.texture}
+          opacity={batch.opacity}
+          instances={batch.instances}
+          growProgress={growProgress}
+          cityDim={cityDim}
+        />
+      ))}
     </>
   );
 }
@@ -1446,78 +1533,123 @@ function ModifiedIndicator({ building, centerOffset, lineDelta }: ModifiedIndica
 }
 
 // ============================================================================
-// District Floor
+// District Labels
 // ============================================================================
 
-interface DistrictFloorProps {
-  district: CityDistrict;
+interface DistrictLabelsProps {
+  districts: CityDistrict[];
   centerOffset: { x: number; z: number };
-  opacity: number;
-  highlightColor?: string | null;
+  /** The highlight colour of each directory that has one, by path. */
+  highlightColors: Map<string, string>;
   growProgress: number;
-  appearingProgress?: number;
+  appearingProgress?: Record<string, number>;
 }
 
 /**
- * A directory's label. Its outline is drawn by DistrictOutlines, with every other directory's.
- * Memoised: a city has one of these for each directory, and most renders of the city change none.
+ * A colour as batched text needs it. A batch keeps each label's colour as a hex number and its
+ * shader reads that number as linear light, where a label of its own would have it converted
+ * from sRGB first. Converting here, once more than usual, makes the two come out the same.
  */
-const DistrictFloor = React.memo(function DistrictFloor({ district, centerOffset, highlightColor, growProgress, appearingProgress = 0 }: DistrictFloorProps) {
-  const { worldBounds } = district;
-  const width = worldBounds.maxX - worldBounds.minX;
-  const depth = worldBounds.maxZ - worldBounds.minZ;
-  const centerX = (worldBounds.minX + worldBounds.maxX) / 2 - centerOffset.x;
-  const centerZ = (worldBounds.minZ + worldBounds.maxZ) / 2 - centerOffset.z;
+function batchedTextColor(color: string): THREE.Color {
+  return new THREE.Color(color).convertSRGBToLinear();
+}
 
-  const dirName = district.path.split('/').pop() || district.path;
+const LABEL_OUTLINE_COLOR = batchedTextColor('#0f172a');
 
-  const accentColor = DISTRICT_ACCENT_COLOR;
-  const labelColor = appearingProgress > 0
-    ? (highlightColor || accentColor)
-    : (highlightColor || '#cbd5e1');
+/** A batch indexes its labels with 16 bits, so a larger city is split across several. */
+const LABEL_BATCH_SIZE = 8192;
 
-  const flatRotationX = -Math.PI / 2;
-  const grownRotationX = -Math.PI / 6;
-  const textRotationX = flatRotationX + (grownRotationX - flatRotationX) * growProgress;
+/**
+ * The name of every directory, as batched text: two draws for a batch (fill and outline), where a
+ * text object for each directory is two draws for each, on every frame. The outlines of the
+ * directories are drawn by DistrictOutlines.
+ */
+function DistrictLabels({ districts, centerOffset, highlightColors, growProgress, appearingProgress }: DistrictLabelsProps) {
+  const invalidate = useThree((s) => s.invalidate);
 
-  const flatY = 0.5;
-  const grownY = 1.5;
-  const textY = flatY + (grownY - flatY) * growProgress;
+  const batches = useMemo(() => {
+    const made: Array<{ batch: BatchedText; labels: TroikaText[]; districts: CityDistrict[] }> = [];
+    for (let start = 0; start < districts.length; start += LABEL_BATCH_SIZE) {
+      const members = districts.slice(start, start + LABEL_BATCH_SIZE);
+      const batch = new BatchedText();
+      batch.frustumCulled = false;
+      const labels = members.map(district => {
+        const width = district.worldBounds.maxX - district.worldBounds.minX;
+        const label = new TroikaText();
+        label.text = district.path.split('/').pop() || district.path;
+        label.fontSize = Math.max(6, Math.min(12, width / 3));
+        label.anchorX = 'center';
+        label.anchorY = 'middle';
+        label.outlineWidth = 0.15;
+        label.outlineColor = LABEL_OUTLINE_COLOR;
+        batch.addText(label);
+        return label;
+      });
+      made.push({ batch, labels, districts: members });
+    }
+    return made;
+  }, [districts]);
 
-  const flatZ = depth / 2 - 6;
-  const grownZ = depth / 2 + 2;
-  const textZ = flatZ + (grownZ - flatZ) * growProgress;
+  useEffect(
+    () => () => {
+      for (const { batch, labels } of batches) {
+        for (const label of labels) {
+          batch.removeText(label);
+          label.dispose();
+        }
+        batch.dispose();
+      }
+    },
+    [batches],
+  );
 
-  const positionT = appearingProgress > 0
-    ? easeOutCubic(Math.max(0, (appearingProgress - 0.5) / 0.5))
-    : 0;
-  const appearingZ = appearingProgress > 0
-    ? lerp(0, flatZ, positionT)
-    : undefined;
-  const finalTextZ = appearingZ !== undefined ? appearingZ : textZ;
+  useLayoutEffect(() => {
+    const flatRotationX = -Math.PI / 2;
+    const grownRotationX = -Math.PI / 6;
+    const rotationX = flatRotationX + (grownRotationX - flatRotationX) * growProgress;
+    const flatY = 0.5;
+    const grownY = 1.5;
+    const y = flatY + (grownY - flatY) * growProgress;
 
-  const labelScale = appearingProgress > 0
-    ? lerp(10, 1, easeOutCubic(Math.max(0, (appearingProgress - 0.5) / 0.5)))
-    : 1;
+    for (const { batch, labels, districts: members } of batches) {
+      members.forEach((district, index) => {
+        const label = labels[index];
+        const { worldBounds } = district;
+        const depth = worldBounds.maxZ - worldBounds.minZ;
+        const centerX = (worldBounds.minX + worldBounds.maxX) / 2 - centerOffset.x;
+        const centerZ = (worldBounds.minZ + worldBounds.maxZ) / 2 - centerOffset.z;
+
+        const highlightColor = highlightColors.get(district.path);
+        const appearing = appearingProgress?.[district.path] ?? 0;
+        label.color = batchedTextColor(
+          appearing > 0 ? highlightColor || DISTRICT_ACCENT_COLOR : highlightColor || '#cbd5e1',
+        );
+
+        const flatZ = depth / 2 - 6;
+        const grownZ = depth / 2 + 2;
+        // A directory that is appearing slides its label out from the middle and shrinks it to size.
+        const settle = appearing > 0 ? easeOutCubic(Math.max(0, (appearing - 0.5) / 0.5)) : 0;
+        const z = appearing > 0 ? lerp(0, flatZ, settle) : flatZ + (grownZ - flatZ) * growProgress;
+        const scale = appearing > 0 ? lerp(10, 1, settle) : 1;
+
+        label.position.set(centerX, y, centerZ + z);
+        label.rotation.set(rotationX, 0, 0);
+        label.scale.setScalar(scale);
+      });
+      // Laying the text out is asynchronous, so the frame that shows it has to be asked for.
+      batch.sync(invalidate);
+    }
+    invalidate();
+  }, [batches, centerOffset, highlightColors, growProgress, appearingProgress, invalidate]);
 
   return (
-    <group position={[centerX, 0, centerZ]}>
-      <group position={[0, textY, finalTextZ]} scale={[labelScale, labelScale, labelScale]}>
-        <Text
-          rotation={[textRotationX, 0, 0]}
-          fontSize={Math.max(6, Math.min(12, width / 3))}
-          color={labelColor}
-          anchorX="center"
-          anchorY="middle"
-          outlineWidth={0.15}
-          outlineColor="#0f172a"
-        >
-          {dirName}
-        </Text>
-      </group>
-    </group>
+    <>
+      {batches.map(({ batch }, index) => (
+        <primitive key={index} object={batch} />
+      ))}
+    </>
   );
-});
+}
 
 const DISTRICT_ACCENT_COLOR = '#22d3ee';
 const DISTRICT_BORDER_COLOR = '#475569';
@@ -2072,17 +2204,13 @@ export function CityContent({
         appearingProgress={districtAppearingProgress}
       />
 
-      {cityData.districts.map(district => (
-        <DistrictFloor
-          key={district.path}
-          district={district}
-          centerOffset={centerOffset}
-          opacity={1}
-          highlightColor={districtColors.get(district.path) ?? null}
-          growProgress={growProgress}
-          appearingProgress={districtAppearingProgress?.[district.path] ?? 0}
-        />
-      ))}
+      <DistrictLabels
+        districts={cityData.districts}
+        centerOffset={centerOffset}
+        highlightColors={districtColors}
+        growProgress={growProgress}
+        appearingProgress={districtAppearingProgress}
+      />
 
       <InstancedBuildings
         buildings={displayBuildings}
