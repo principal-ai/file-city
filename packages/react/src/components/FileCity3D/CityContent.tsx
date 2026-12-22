@@ -23,7 +23,14 @@ import type {
 import * as THREE from 'three';
 import { BatchedText, Text as TroikaText } from 'troika-three-text';
 import type { ThreeElements } from '@react-three/fiber';
-import { getLayerMatchesForPath } from '../../utils/highlightLayerMatching';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import {
+  getLayerMatchesForPath,
+  isDirectoryOutlineItem,
+  layersHighlightFiles,
+} from '../../utils/highlightLayerMatching';
 import { computeSpringDuration, resolveStaggerDelay } from '../../utils/growTiming';
 
 declare module 'react' {
@@ -223,7 +230,7 @@ function getHighlightForPath(
 }
 
 function hasActiveHighlights(layers: HighlightLayer[]): boolean {
-  return layers.some(layer => layer.enabled && layer.items.length > 0);
+  return layersHighlightFiles(layers);
 }
 
 function isPathInDirectory(path: string, directory: string | null): boolean {
@@ -835,7 +842,7 @@ function InstancedBuildings({
   const rest = useInstanceRest();
 
   const hasActiveHighlightLayers = useMemo(() => {
-    return visibilityLayers.some(layer => layer.enabled && layer.items.length > 0);
+    return layersHighlightFiles(visibilityLayers);
   }, [visibilityLayers]);
 
   const hasModifiedFilesIsolation = !!modifiedFiles;
@@ -1715,6 +1722,131 @@ function DistrictOutlines({ districts, centerOffset, highlightColors, appearingP
 }
 
 // ============================================================================
+// Directory Outlines (the 'outline' render strategy)
+// ============================================================================
+
+/** How far over the ground the lines are: over a flat building, which is under one unit tall. */
+const DIRECTORY_OUTLINE_Y = 1;
+/** How wide a line is on the page when its layer gives no `borderWidth`. */
+const DIRECTORY_OUTLINE_WIDTH = 2;
+
+interface DirectoryOutlinesProps {
+  districts: CityDistrict[];
+  centerOffset: { x: number; z: number };
+  highlightLayers: HighlightLayer[];
+  cityDim: number;
+}
+
+/**
+ * A line round each directory that a layer item asks to outline (`renderStrategy: 'outline'`), in
+ * the layer's colour and opacity and `borderWidth` pixels wide on the page, however far the
+ * camera is. It is drawn over the buildings, so it shows from any angle, and it says nothing about
+ * the files under the directory, which are drawn as they would be without it.
+ *
+ * All lines of one width and opacity are one draw. Where two layers outline the same directory,
+ * the one of higher priority does; a directory inside another is drawn after it.
+ */
+function DirectoryOutlines({ districts, centerOffset, highlightLayers, cityDim }: DirectoryOutlinesProps) {
+  const invalidate = useThree((s) => s.invalidate);
+
+  const groups = useMemo(() => {
+    const chosen = new Map<string, HighlightLayer>();
+    for (const layer of highlightLayers) {
+      if (!layer.enabled) continue;
+      for (const item of layer.items) {
+        if (!isDirectoryOutlineItem(item)) continue;
+        const path = item.path.replace(/^\/+|\/+$/g, '');
+        const had = chosen.get(path);
+        if (!had || (layer.priority ?? 0) > (had.priority ?? 0)) chosen.set(path, layer);
+      }
+    }
+    if (chosen.size === 0) return [];
+
+    const outlined: Array<{ district: CityDistrict; layer: HighlightLayer; depth: number }> = [];
+    for (const district of districts) {
+      const layer = chosen.get(district.path);
+      if (layer) outlined.push({ district, layer, depth: district.path.split('/').length });
+    }
+    // Outer directories first, so that where lines meet the inner one is on top.
+    outlined.sort((a, b) => a.depth - b.depth);
+
+    const byStyle = new Map<string, { width: number; opacity: number; members: typeof outlined }>();
+    for (const entry of outlined) {
+      const width = entry.layer.borderWidth ?? DIRECTORY_OUTLINE_WIDTH;
+      const opacity = entry.layer.opacity ?? 1;
+      const key = `${width}|${opacity}`;
+      const group = byStyle.get(key);
+      if (group) group.members.push(entry);
+      else byStyle.set(key, { width, opacity, members: [entry] });
+    }
+
+    const color = new THREE.Color();
+    return [...byStyle.values()].map(({ width, opacity, members }) => {
+      // Four sides to a directory, two ends to a side, three numbers to an end.
+      const positions = new Float32Array(members.length * 24);
+      const colors = new Float32Array(members.length * 24);
+      let deepest = 0;
+      members.forEach(({ district, layer, depth }, index) => {
+        const { minX, maxX, minZ, maxZ } = district.worldBounds;
+        const x0 = minX - centerOffset.x;
+        const x1 = maxX - centerOffset.x;
+        const z0 = minZ - centerOffset.z;
+        const z1 = maxZ - centerOffset.z;
+        const y = DIRECTORY_OUTLINE_Y;
+        positions.set(
+          [x0, y, z0, x1, y, z0, x1, y, z0, x1, y, z1, x1, y, z1, x0, y, z1, x0, y, z1, x0, y, z0],
+          index * 24,
+        );
+        color.set(layer.color);
+        for (let vertex = 0; vertex < 8; vertex++) color.toArray(colors, index * 24 + vertex * 3);
+        deepest = Math.max(deepest, depth);
+      });
+      const geometry = new LineSegmentsGeometry();
+      geometry.setPositions(positions);
+      geometry.setColors(colors);
+      const material = new LineMaterial({
+        vertexColors: true,
+        linewidth: width,
+        transparent: true,
+        opacity,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const line = new LineSegments2(geometry, material);
+      line.frustumCulled = false;
+      // Over the buildings and their borders; a group that holds deeper directories over the others.
+      line.renderOrder = 10 + Math.min(deepest, 99) * 0.01;
+      return { line, opacity };
+    });
+  }, [districts, centerOffset, highlightLayers]);
+
+  useEffect(
+    () => () => {
+      for (const { line } of groups) {
+        line.geometry.dispose();
+        line.material.dispose();
+      }
+    },
+    [groups],
+  );
+
+  useLayoutEffect(() => {
+    for (const { line, opacity } of groups) line.material.opacity = opacity * cityDim;
+    invalidate();
+  }, [groups, cityDim, invalidate]);
+
+  if (groups.length === 0) return null;
+
+  return (
+    <>
+      {groups.map(({ line }, index) => (
+        <primitive key={index} object={line} />
+      ))}
+    </>
+  );
+}
+
+// ============================================================================
 // Elevated Scope Panel Mesh
 // ============================================================================
 
@@ -2241,6 +2373,13 @@ export function CityContent({
         growProgress={growProgress}
         onHighlightClick={onHighlightClick}
         onHighlightHover={onHighlightHover}
+      />
+
+      <DirectoryOutlines
+        districts={cityData.districts}
+        centerOffset={centerOffset}
+        highlightLayers={highlightLayers}
+        cityDim={cityDim}
       />
 
       <BuildingIcons

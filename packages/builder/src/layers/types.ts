@@ -23,9 +23,14 @@ export interface FileTypeIconConfig {
 
 /**
  * Rendering strategy for layer items
+ *
+ * `'outline'` is for directory items: a line round the directory itself and nothing else. Unlike
+ * `'border'`, it is not a highlight of the files under the directory, so they are drawn as they
+ * would be without it.
  */
 export type LayerRenderStrategy =
   | 'border'
+  | 'outline'
   | 'fill'
   | 'glow'
   | 'pattern'

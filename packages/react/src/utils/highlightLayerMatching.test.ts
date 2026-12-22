@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { HighlightLayer, LayerItem } from '@principal-ai/file-city-builder';
-import { getLayerMatchesForPath } from './highlightLayerMatching';
+import { getLayerMatchesForPath, isDirectoryOutlineItem, layersHighlightFiles } from './highlightLayerMatching';
 
 /** The scan the index replaces: every item of every layer, for each path. */
 function scan(path: string, layers: HighlightLayer[]) {
@@ -100,5 +100,31 @@ describe('getLayerMatchesForPath', () => {
     expect(matched).toBe(paths.length);
     // The scan takes several seconds here: 1.6 billion comparisons.
     expect(took).toBeLessThan(1000);
+  });
+});
+
+describe('directory outline items', () => {
+  test('cover no path: not the directory, not what is under it', () => {
+    const layers = [
+      layer('outline', [{ path: 'src', type: 'directory', renderStrategy: 'outline' }]),
+      layer('border', [{ path: 'src/ui', type: 'directory' }]),
+    ];
+    expect(getLayerMatchesForPath('src/a.ts', layers)).toEqual([]);
+    expect(getLayerMatchesForPath('src', layers)).toEqual([]);
+    expect(getLayerMatchesForPath('src/ui/b.ts', layers).map(match => match.layer.id)).toEqual(['border']);
+  });
+
+  test('are directory items only: a file item of that strategy still matches its file', () => {
+    const item: LayerItem = { path: 'src/a.ts', type: 'file', renderStrategy: 'outline' };
+    expect(isDirectoryOutlineItem(item)).toBe(false);
+    expect(getLayerMatchesForPath('src/a.ts', [layer('file', [item])])).toHaveLength(1);
+  });
+
+  test('do not make a layer one that highlights files', () => {
+    const outline: LayerItem = { path: 'src', type: 'directory', renderStrategy: 'outline' };
+    expect(layersHighlightFiles([layer('outline', [outline])])).toBe(false);
+    expect(layersHighlightFiles([layer('empty', [])])).toBe(false);
+    expect(layersHighlightFiles([layer('mixed', [outline, { path: 'lib', type: 'directory' }])])).toBe(true);
+    expect(layersHighlightFiles([layer('off', [{ path: 'lib', type: 'directory' }], { enabled: false })])).toBe(false);
   });
 });

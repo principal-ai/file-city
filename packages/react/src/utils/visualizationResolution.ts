@@ -25,7 +25,7 @@ export interface InputHighlightLayer {
   name: string;
   enabled: boolean;
   color: string;
-  items: Array<{ path: string; type: 'file' | 'directory' }>;
+  items: Array<{ path: string; type: 'file' | 'directory'; renderStrategy?: string }>;
   opacity?: number;
   priority?: number;
   borderWidth?: number;
@@ -72,13 +72,15 @@ function isPathInScope(path: string, scope: string, scopeType: 'file' | 'directo
 }
 
 /**
- * Get all paths covered by highlight layers
+ * Get all paths covered by highlight layers. A directory item that only asks for a line round the
+ * directory (`renderStrategy: 'outline'`) covers nothing: it marks the directory, not its files.
  */
 function getHighlightedPaths(highlightLayers: InputHighlightLayer[]): Array<{ path: string; type: 'file' | 'directory' }> {
   const paths: Array<{ path: string; type: 'file' | 'directory' }> = [];
   for (const layer of highlightLayers) {
     if (!layer.enabled) continue;
     for (const item of layer.items) {
+      if (item.type === 'directory' && item.renderStrategy === 'outline') continue;
       paths.push({ path: item.path, type: item.type });
     }
   }

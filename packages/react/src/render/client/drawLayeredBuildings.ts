@@ -485,6 +485,10 @@ function applyLayerRendering(
     case 'border':
       renderBorderStrategy(ctx, bounds, layer, item, borderRadius);
       break;
+    case 'outline':
+      // A line round the directory itself. In 2D that is what 'border' draws for a directory.
+      if (item.type === 'directory') renderBorderStrategy(ctx, bounds, layer, item, borderRadius);
+      break;
     case 'fill':
       renderFillStrategy(ctx, bounds, layer, item, borderRadius);
       break;

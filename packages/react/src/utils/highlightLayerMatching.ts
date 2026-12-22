@@ -31,6 +31,19 @@ interface LayerIndex {
   directories: Map<string, IndexedMatch[]>;
 }
 
+/**
+ * Whether an item only asks for a line round its directory. Such an item marks the directory and
+ * not the files under it, so it covers no path and does not make a layer count as highlighting.
+ */
+export function isDirectoryOutlineItem(item: LayerItem): boolean {
+  return item.type === 'directory' && item.renderStrategy === 'outline';
+}
+
+/** Whether any enabled layer highlights files: one with an item that is more than an outline. */
+export function layersHighlightFiles(layers: readonly HighlightLayer[]): boolean {
+  return layers.some(layer => layer.enabled && layer.items.some(item => !isDirectoryOutlineItem(item)));
+}
+
 const NO_MATCHES: LayerMatch[] = [];
 const indexes = new WeakMap<readonly HighlightLayer[], LayerIndex>();
 
@@ -42,7 +55,7 @@ function indexLayers(layers: readonly HighlightLayer[]): LayerIndex {
     if (!layer.enabled) continue;
     for (const item of layer.items) {
       const into = item.type === 'file' ? files : item.type === 'directory' ? directories : null;
-      if (!into) continue;
+      if (!into || isDirectoryOutlineItem(item)) continue;
       const entry: IndexedMatch = {
         match: {
           layer,
@@ -64,7 +77,7 @@ function indexLayers(layers: readonly HighlightLayer[]): LayerIndex {
 
 /**
  * Every item that covers `path`: file items naming it, and directory items naming it or a
- * directory above it. Highest layer priority first; among equals, in the order the layers give.
+ * directory above it, but not those that only outline a directory. Highest layer priority first; among equals, in the order the layers give.
  */
 export function getLayerMatchesForPath(path: string, layers: readonly HighlightLayer[]): LayerMatch[] {
   let index = indexes.get(layers);
