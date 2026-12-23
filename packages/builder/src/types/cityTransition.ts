@@ -36,6 +36,8 @@ export interface InterpolatedBuilding {
   fileExtension?: string;
   size?: number;
   lineCount?: number;
+  /** The share of its full height it stands at: under 1 while it is entering or leaving. */
+  heightScale?: number;
 }
 
 export interface InterpolatedDistrict {

@@ -32,6 +32,11 @@ export interface CityBuilding {
   size?: number; // File size in bytes
   lineCount?: number; // Number of lines (for code files)
   lastModified?: Date;
+  /**
+   * The share of its full height the building stands at, 0 to 1 (a little over while it settles).
+   * Set on a building that is entering or leaving the city, so it rises or sinks; absent means 1.
+   */
+  heightScale?: number;
 }
 
 export interface CityDistrict {

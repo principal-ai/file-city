@@ -111,6 +111,16 @@ export function calculateBuildingHeight(
   linearScale: number = 1,
   flatPatterns: FlatPattern[] = [],
 ): number {
+  // A building entering or leaving the city stands at a share of its height, so it rises or sinks.
+  return fullBuildingHeight(building, scaling, linearScale, flatPatterns) * Math.max(0, building.heightScale ?? 1);
+}
+
+function fullBuildingHeight(
+  building: CityBuilding,
+  scaling: HeightScaling,
+  linearScale: number,
+  flatPatterns: FlatPattern[],
+): number {
   const flatHeight = matchFlatPattern(building.path, flatPatterns);
   if (flatHeight !== undefined) {
     return flatHeight;
