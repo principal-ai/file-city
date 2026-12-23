@@ -898,7 +898,10 @@ function InstancedBuildings({
   // that lies flat stays flat when one building joins it.
   const multiplierPathsRef = useRef<string[] | null>(null);
   const freshRef = useRef<Uint8Array | null>(null);
-  useEffect(() => {
+  // These three run before the next frame is drawn, not after it: a frame drawn between a change
+  // of the building list and its state being carried over would show each building in its
+  // neighbour's state, which reads as a flash.
+  useLayoutEffect(() => {
     if (buildings.length === 0) return;
     const prevPaths = multiplierPathsRef.current;
     const prevHeight = heightMultipliersRef.current;
@@ -963,7 +966,7 @@ function InstancedBuildings({
     prevHasIsolationRef.current = hasModifiedFilesIsolation;
   }, [hasModifiedFilesIsolation]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!targetMultipliersRef.current || !targetDimRef.current || !hiddenRef.current) return;
 
     buildings.forEach((building, index) => {
@@ -1046,7 +1049,7 @@ function InstancedBuildings({
 
   const initializedRef = useRef(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!meshRef.current || buildingData.length === 0) return;
 
     if (hasModifiedFilesIsolation && dimMultipliersRef.current && targetDimRef.current) {
