@@ -711,11 +711,13 @@ function ArchitectureMapHighlightLayersInner({
     // Reset user interaction state when enableZoom is disabled. Programmatic
     // focus (`focusDirectory`) is always honored regardless of `enableZoom`.
     if (!enableZoom) {
-      setZoomState(prev => ({
-        ...prev,
-        isDragging: false,
-        hasMouseMoved: false,
-      }));
+      // Keep the same object when there is nothing to reset: a new one would
+      // redraw the whole canvas for no visible change (this runs on mount).
+      setZoomState(prev =>
+        prev.isDragging || prev.hasMouseMoved
+          ? { ...prev, isDragging: false, hasMouseMoved: false }
+          : prev,
+      );
     }
   }, [enableZoom]);
 
@@ -858,24 +860,28 @@ function ArchitectureMapHighlightLayersInner({
   // nothing re-ran that effect when the container changed size — so a panel
   // that mounts at ~0 size (or grows after layout) stayed blank (the theme
   // background showed through). Observe the container and bump a tick.
+  //
+  // The tick is bumped only when the canvas is no longer the size the last
+  // draw measured. A ResizeObserver always reports once when it starts
+  // observing; by then the mount has already drawn at that size, and drawing
+  // again would repeat the whole pass for nothing.
   const hasCityData = !!filteredCityData;
   const [resizeTick, setResizeTick] = useState(0);
+  const drawnClientSizeRef = useRef<{ width: number; height: number } | null>(null);
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    let lastW = -1;
-    let lastH = -1;
-    const ro = new ResizeObserver(entries => {
-      const rect = entries[0]?.contentRect;
-      if (!rect) return;
+    const ro = new ResizeObserver(() => {
+      const canvas = canvasRef.current;
+      const drawn = drawnClientSizeRef.current;
       if (
-        Math.abs(rect.width - lastW) < 0.5 &&
-        Math.abs(rect.height - lastH) < 0.5
+        canvas &&
+        drawn &&
+        canvas.clientWidth === drawn.width &&
+        canvas.clientHeight === drawn.height
       ) {
         return;
       }
-      lastW = rect.width;
-      lastH = rect.height;
       setResizeTick(t => t + 1);
     });
     ro.observe(el);
@@ -1085,7 +1091,10 @@ function ArchitectureMapHighlightLayersInner({
         canvasSizingData.buildings.length,
         canvasSizingData.bounds,
       );
-      setCanvasSize(newSize);
+      // Same numbers keep the same object, so nothing downstream reruns.
+      setCanvasSize(prev =>
+        prev.width === newSize.width && prev.height === newSize.height ? prev : newSize,
+      );
     }
   }, [canvasSizingData, subdirectoryMode]);
 
@@ -1540,7 +1549,12 @@ function ArchitectureMapHighlightLayersInner({
       return;
     }
 
-    // Performance monitoring start available for debugging
+    // What this draw measured, so the resize observer can tell a real resize
+    // from its first report.
+    drawnClientSizeRef.current = {
+      width: canvas.clientWidth,
+      height: canvas.clientHeight,
+    };
 
     let displayWidth = canvas.clientWidth || canvasSize.width;
     let displayHeight = canvas.clientHeight || canvasSize.height;
