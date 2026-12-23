@@ -892,18 +892,54 @@ function InstancedBuildings({
     return narrowed;
   }, [visibilityLayers]);
 
+  // What each building's flatten and dim state is filed under. The arrays are
+  // indexed by position in `buildings`, so when the list changes (a file added,
+  // removed or reordered) each building's state is carried over by path. A city
+  // that lies flat stays flat when one building joins it.
+  const multiplierPathsRef = useRef<string[] | null>(null);
+  const freshRef = useRef<Uint8Array | null>(null);
   useEffect(() => {
-    if (buildings.length > 0) {
-      if (!heightMultipliersRef.current || heightMultipliersRef.current.length !== buildings.length) {
-        heightMultipliersRef.current = new Float32Array(buildings.length).fill(1);
-        targetMultipliersRef.current = new Float32Array(buildings.length).fill(1);
-        const initialDim = hasModifiedFilesIsolation ? 0 : 1;
-        dimMultipliersRef.current = new Float32Array(buildings.length).fill(initialDim);
-        targetDimRef.current = new Float32Array(buildings.length).fill(initialDim);
-        hiddenRef.current = new Uint8Array(buildings.length);
-      }
+    if (buildings.length === 0) return;
+    const prevPaths = multiplierPathsRef.current;
+    const prevHeight = heightMultipliersRef.current;
+    if (
+      prevPaths && prevHeight && prevPaths.length === buildings.length &&
+      buildings.every((b, i) => prevPaths[i] === b.path)
+    ) {
+      return;
     }
-  }, [buildings.length, hasModifiedFilesIsolation]);
+    const count = buildings.length;
+    const initialDim = hasModifiedFilesIsolation ? 0 : 1;
+    const height = new Float32Array(count).fill(1);
+    const targetHeight = new Float32Array(count).fill(1);
+    const dim = new Float32Array(count).fill(initialDim);
+    const targetDim = new Float32Array(count).fill(initialDim);
+    const hidden = new Uint8Array(count);
+    const fresh = new Uint8Array(count);
+    if (prevPaths && prevHeight) {
+      const prevIndex = new Map(prevPaths.map((path, i) => [path, i]));
+      buildings.forEach((b, i) => {
+        const j = prevIndex.get(b.path);
+        if (j === undefined) {
+          // New to a city already on screen: it starts at whatever state it is given, not by easing into it.
+          fresh[i] = 1;
+          return;
+        }
+        height[i] = prevHeight[j];
+        targetHeight[i] = targetMultipliersRef.current![j];
+        dim[i] = dimMultipliersRef.current![j];
+        targetDim[i] = targetDimRef.current![j];
+        hidden[i] = hiddenRef.current![j];
+      });
+    }
+    heightMultipliersRef.current = height;
+    targetMultipliersRef.current = targetHeight;
+    dimMultipliersRef.current = dim;
+    targetDimRef.current = targetDim;
+    hiddenRef.current = hidden;
+    freshRef.current = fresh;
+    multiplierPathsRef.current = buildings.map(b => b.path);
+  }, [buildings, hasModifiedFilesIsolation]);
 
   const prevHasIsolationRef = useRef(hasModifiedFilesIsolation);
   useLayoutEffect(() => {
@@ -971,6 +1007,11 @@ function InstancedBuildings({
       }
       targetDimRef.current![index] = shouldCollapse ? 0 : 1;
       hiddenRef.current![index] = shouldHide ? 1 : 0;
+      if (freshRef.current?.[index]) {
+        heightMultipliersRef.current![index] = targetMultipliersRef.current![index];
+        dimMultipliersRef.current![index] = targetDimRef.current![index];
+        freshRef.current[index] = 0;
+      }
     });
   }, [focusDirectory, buildings, visibilityLayers, isolationMode, hasActiveHighlightLayers, narrowedDirectories, hasModifiedFilesIsolation, modifiedFiles]);
 
