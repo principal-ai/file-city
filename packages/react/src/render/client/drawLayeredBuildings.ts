@@ -21,8 +21,10 @@ export class LayerIndex {
   private exactIndex: Map<string, Array<{ layer: HighlightLayer; item: LayerItem }>> = new Map();
   // Sorted list of directory paths for prefix matching
   private directoryPaths: Array<{ path: string; layer: HighlightLayer; item: LayerItem }> = [];
-  // Cache for sorted results by priority
-  private sortedCache: Map<string, Array<{ layer: HighlightLayer; item: LayerItem }>> = new Map();
+  // Caches for sorted results by priority, one per check type, keyed by the
+  // path itself so a lookup builds no key string.
+  private childrenCache: Map<string, Array<{ layer: HighlightLayer; item: LayerItem }>> = new Map();
+  private exactCache: Map<string, Array<{ layer: HighlightLayer; item: LayerItem }>> = new Map();
 
   constructor(layers: HighlightLayer[]) {
     this.buildIndex(layers);
@@ -64,8 +66,8 @@ export class LayerIndex {
     checkType: 'exact' | 'children' = 'children',
   ): Array<{ layer: HighlightLayer; item: LayerItem }> {
     // Check cache first
-    const cacheKey = `${path}:${checkType}`;
-    const cached = this.sortedCache.get(cacheKey);
+    const cache = checkType === 'exact' ? this.exactCache : this.childrenCache;
+    const cached = cache.get(path);
     if (cached) return cached;
 
     const matches: Array<{ layer: HighlightLayer; item: LayerItem }> = [];
@@ -97,7 +99,7 @@ export class LayerIndex {
     const sorted = matches.sort((a, b) => b.layer.priority - a.layer.priority);
 
     // Cache the result
-    this.sortedCache.set(cacheKey, sorted);
+    cache.set(path, sorted);
 
     return sorted;
   }
@@ -839,6 +841,12 @@ export function drawLayeredBuildings(
   // Build index once for all buildings (O(n) instead of O(n²))
   const index = layerIndex || new LayerIndex(layers);
 
+  // The same for every building, so worked out once.
+  const mode = isolationMode ?? 'none';
+  const highlightsActive =
+    hasActiveHighlights ?? layers.some(l => l.enabled && l.items.length > 0);
+  const fallbackColor = defaultBuildingColor || '#A1A7AE';
+
   buildings.forEach(building => {
     const pos = worldToCanvas(building.position.x, building.position.z);
 
@@ -865,30 +873,27 @@ export function drawLayeredBuildings(
     };
 
     // Get layer matches for this building - only check file items, not parent directories
-    const layerMatches = index.getItemsForPath(building.path).filter(
-      match => match.item.type === 'file',
-    ); // Only apply file-specific highlights to buildings
+    // Only apply file-specific highlights to buildings. The index returns a
+    // cached array; copy it only when it holds something to leave out.
+    let layerMatches = index.getItemsForPath(building.path);
+    for (let i = 0; i < layerMatches.length; i++) {
+      if (layerMatches[i].item.type !== 'file') {
+        layerMatches = layerMatches.filter(match => match.item.type === 'file');
+        break;
+      }
+    }
     const hasLayerHighlight = layerMatches.length > 0;
     const isHovered = hoveredBuilding === building;
 
     // Isolation: how buildings not matched by an enabled highlight layer render.
-    const mode = isolationMode ?? 'none';
-    const isolationActive =
-      (hasActiveHighlights ?? layers.some(l => l.enabled && l.items.length > 0)) &&
-      !hasLayerHighlight &&
-      !isHovered;
+    const isolationActive = highlightsActive && !hasLayerHighlight && !isHovered;
 
     if (isolationActive && mode === 'hide') {
       return; // skip drawing this building entirely
     }
 
     // Building color
-    let color: string;
-    if (building.color) {
-      color = building.color;
-    } else {
-      color = defaultBuildingColor || '#A1A7AE';
-    }
+    let color: string = building.color || fallbackColor;
 
     // Opacity / de-emphasis for isolated-out buildings.
     let opacity = 1;
@@ -896,7 +901,7 @@ export function drawLayeredBuildings(
       opacity = dimOpacity ?? 0.2;
     } else if (isolationActive && mode === 'collapse') {
       // 2D has no height to flatten — de-emphasize with the muted neutral color.
-      color = defaultBuildingColor || '#A1A7AE';
+      color = fallbackColor;
     }
 
     // Per-source dim multiplier (multi-city layout).
@@ -926,7 +931,18 @@ export function drawLayeredBuildings(
 
     // Apply layer-specific rendering
     for (const match of layerMatches) {
-      applyLayerRendering(ctx, bounds, match.layer, match.item, scale, actualRadius);
+      if (match.item.renderStrategy === 'fill' && actualRadius <= 0) {
+        // The common case by far (every file-type colour is one of these), so
+        // it skips the save/restore pair the general path pays per building.
+        // Nothing is lost: alpha goes back to 1 as it was, and whatever fills
+        // next sets its own fillStyle.
+        ctx.fillStyle = match.layer.color;
+        ctx.globalAlpha = match.layer.opacity || 0.3;
+        ctx.fillRect(bounds.x, bounds.y, bounds.width, bounds.height);
+        ctx.globalAlpha = 1;
+      } else {
+        applyLayerRendering(ctx, bounds, match.layer, match.item, scale, actualRadius);
+      }
     }
 
     // Hover effect with configurable border radius
