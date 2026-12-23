@@ -28,6 +28,8 @@ import { computeCityLabelAnchor, padBoundsForLabel } from '../../utils/cityLabel
 import { resolveSourceOffsets, computeGlobalBounds } from '../../utils/citySourceLayout';
 import { DEFAULT_MAX_GROW_DURATION_MS, DEFAULT_STAGGER_DELAY_MS } from '../../utils/growTiming';
 import { CityContent } from './CityContent';
+import type { DirectoryOutlineLiftTargets } from './CityContent';
+export type { DirectoryOutlineLiftTargets };
 import { CityLights } from './CityLights';
 
 // Extend JSX with Three.js elements
@@ -2322,6 +2324,14 @@ interface CitySceneProps {
   onPanelDismissed?: (id: string) => void;
   cameraControls?: CameraControlsConfig;
   defaultBuildingColor?: string;
+  directoryOutlineLift?: number;
+  directoryOutlineLiftDuration?: number;
+  directoryOutlineLiftTo?: DirectoryOutlineLiftTargets;
+  /**
+   * Let the buildings hide the parts of an outline that are behind them, as they would a real
+   * line. Default false: outlines are drawn over the buildings and show from any angle.
+   */
+  directoryOutlineOccluded?: boolean;
   districtAppearingProgress?: Record<string, number>;
   modifiedFiles?: Record<string, { lineDelta: number }>;
   transitionProgress?: number;
@@ -2354,6 +2364,10 @@ function CityScene({
   onPanelDismissed,
   cameraControls,
   defaultBuildingColor,
+  directoryOutlineLift,
+  directoryOutlineLiftDuration,
+  directoryOutlineLiftTo,
+  directoryOutlineOccluded,
   onCameraReady,
   districtAppearingProgress,
   modifiedFiles,
@@ -2530,6 +2544,10 @@ function CityScene({
         dismissingPanelIds={dismissingPanelIds}
         onPanelDismissed={onPanelDismissed}
         defaultBuildingColor={defaultBuildingColor}
+        directoryOutlineLift={directoryOutlineLift}
+        directoryOutlineLiftDuration={directoryOutlineLiftDuration}
+        directoryOutlineLiftTo={directoryOutlineLiftTo}
+        directoryOutlineOccluded={directoryOutlineOccluded}
         districtAppearingProgress={districtAppearingProgress}
         modifiedFiles={modifiedFiles}
         transitionProgress={transitionProgress}
@@ -3113,6 +3131,27 @@ export interface FileCity3DProps {
    * that want to isolate highlight-layer rendering.
    */
   defaultBuildingColor?: string;
+  /**
+   * Lift the lines of outlined directories (`renderStrategy: 'outline'`) this far off the ground,
+   * in world units: each line rises level, a fainter line stays on the ground, and translucent
+   * walls join the two. A change is eased. Default 0: the lines lie on the ground.
+   */
+  directoryOutlineLift?: number;
+  /** How long a change of `directoryOutlineLift` takes, in ms. Default 900. */
+  directoryOutlineLiftDuration?: number;
+  /**
+   * Where the lifted line of an outlined directory ends up, by directory path, in place of
+   * straight above it: its four corners in the scene's own coordinates (as `projectToCanvas`
+   * takes them), far left, far right, near right, near left. The line travels there as the lift
+   * completes, and its walls stretch with it. `directoryOutlineLift` must still be above 0 for
+   * the line to leave the ground; its size then only says when the line has arrived.
+   */
+  directoryOutlineLiftTo?: DirectoryOutlineLiftTargets;
+  /**
+   * Let the buildings hide the parts of an outline that are behind them, as they would a real
+   * line. Default false: outlines are drawn over the buildings and show from any angle.
+   */
+  directoryOutlineOccluded?: boolean;
 
   /**
    * Translucent slabs rendered above the city showing scope coverage as
@@ -3244,6 +3283,14 @@ export interface CitySource {
   focusColor?: string | null;
   /** Per-city building color fallback. */
   defaultBuildingColor?: string;
+  directoryOutlineLift?: number;
+  directoryOutlineLiftDuration?: number;
+  directoryOutlineLiftTo?: DirectoryOutlineLiftTargets;
+  /**
+   * Let the buildings hide the parts of an outline that are behind them, as they would a real
+   * line. Default false: outlines are drawn over the buildings and show from any angle.
+   */
+  directoryOutlineOccluded?: boolean;
   /**
    * Per-city alpha multiplier applied to this whole city's buildings + icons.
    * `1` = full opacity (default), `<1` = transparent. Eased per-frame in
@@ -3322,6 +3369,10 @@ export function FileCity3D({
   adaptCameraToBuildings = false,
   fileColorLayers,
   defaultBuildingColor,
+  directoryOutlineLift,
+  directoryOutlineLiftDuration,
+  directoryOutlineLiftTo,
+  directoryOutlineOccluded,
   cameraControls,
   onCameraFrame,
   onCameraReady: onCameraReadyProp,
@@ -3662,6 +3713,10 @@ export function FileCity3D({
               onPanelDismissed={onPanelDismissed}
               cameraControls={cameraControls}
               defaultBuildingColor={defaultBuildingColor}
+              directoryOutlineLift={directoryOutlineLift}
+              directoryOutlineLiftDuration={directoryOutlineLiftDuration}
+              directoryOutlineLiftTo={directoryOutlineLiftTo}
+              directoryOutlineOccluded={directoryOutlineOccluded}
               onCameraReady={() => {
                 setCameraReady(true);
                 onCameraReadyProp?.();

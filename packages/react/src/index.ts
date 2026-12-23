@@ -130,6 +130,7 @@ export type {
   HeightScaling,
   FlatPattern,
   ElevatedScopePanel,
+  DirectoryOutlineLiftTargets,
   SelectionStyle,
   CameraControlsConfig,
   MouseDragAction,

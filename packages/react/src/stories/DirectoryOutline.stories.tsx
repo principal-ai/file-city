@@ -98,3 +98,25 @@ export const OutlineDoesNotIsolate: Story = {
     isolationMode: 'collapse',
   },
 };
+
+const LIFTED: HighlightLayer[] = [outline('src', '#22d3ee', { borderWidth: 3 })];
+
+/**
+ * `directoryOutlineLift`: the line round `src` lifted off the ground. A fainter line stays where
+ * it was and translucent walls join the two, in the scene with the buildings. Change the lift in
+ * the controls and the line eases to its new height.
+ */
+export const LiftedOutline: Story = {
+  args: {
+    cityData: getCityData(),
+    height: '100vh',
+    showControls: true,
+    defaultBuildingColor: PLAIN,
+    highlightLayers: LIFTED,
+    directoryOutlineLift: 40,
+    directoryOutlineLiftDuration: 900,
+  },
+  argTypes: {
+    directoryOutlineLift: { control: { type: 'range', min: 0, max: 120, step: 5 } },
+  },
+};

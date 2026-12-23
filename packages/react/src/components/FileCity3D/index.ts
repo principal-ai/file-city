@@ -33,6 +33,7 @@ export type {
   HeightScaling,
   FlatPattern,
   ElevatedScopePanel,
+  DirectoryOutlineLiftTargets,
   SelectionStyle,
   CityData,
   CityBuilding,

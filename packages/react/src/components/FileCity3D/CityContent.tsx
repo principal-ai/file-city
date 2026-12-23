@@ -1729,25 +1729,73 @@ function DistrictOutlines({ districts, centerOffset, highlightColors, appearingP
 const DIRECTORY_OUTLINE_Y = 1;
 /** How wide a line is on the page when its layer gives no `borderWidth`. */
 const DIRECTORY_OUTLINE_WIDTH = 2;
+/** How long a change of `lift` takes when the host gives no duration, in ms. */
+const DIRECTORY_OUTLINE_LIFT_DURATION = 900;
+/**
+ * How solid the walls under a lifted line are where they meet it, as a share of the line's own
+ * opacity. They thin out to nothing at the ground, so the buildings inside stay plain.
+ */
+const DIRECTORY_OUTLINE_WALL_OPACITY = 0.09;
+/** How solid the line left on the ground is while its copy is lifted, as a share of the line's. */
+const DIRECTORY_OUTLINE_GROUND_OPACITY = 0.45;
+
+/**
+ * Where the lifted line of an outlined directory ends up, by directory path: its four corners in
+ * the scene's own coordinates (as `projectToCanvas` takes them), in the order of the directory's
+ * own corners seen from above with north up: far left, far right, near right, near left.
+ */
+export type DirectoryOutlineLiftTargets = Record<string, Array<[number, number, number]>>;
 
 interface DirectoryOutlinesProps {
   districts: CityDistrict[];
   centerOffset: { x: number; z: number };
   highlightLayers: HighlightLayer[];
   cityDim: number;
+  /** How far the lines are lifted off the ground, in world units. */
+  lift?: number;
+  /** How long a change of `lift` takes, in ms. */
+  liftDuration?: number;
+  /** Where the lifted line of a directory ends up, in place of straight above it. */
+  liftTo?: DirectoryOutlineLiftTargets;
+  /** Let the buildings hide the parts of a line that are behind them. */
+  occluded?: boolean;
 }
 
 /**
  * A line round each directory that a layer item asks to outline (`renderStrategy: 'outline'`), in
  * the layer's colour and opacity and `borderWidth` pixels wide on the page, however far the
- * camera is. It is drawn over the buildings, so it shows from any angle, and it says nothing about
+ * camera is. It is drawn over the buildings, so it shows from any angle (unless `occluded`, when a
+ * building hides the part of a line behind it, as it would a real one), and it says nothing about
  * the files under the directory, which are drawn as they would be without it.
+ *
+ * With `lift`, each line rises that far off the ground and stays level: a line is left on the
+ * ground where it was, and translucent walls in the layer's colour join the two. The walls are in
+ * the scene with the buildings, which hide the parts behind them. A change of `lift` is eased over
+ * `liftDuration`. A directory with corners in `liftTo` does not stop straight above: its line
+ * rises level first, then swings to those corners, turning and resizing on the way, and arrives
+ * when the lift is complete. The
+ * walls stretch with it, so the line stays joined to the directory it came from.
  *
  * All lines of one width and opacity are one draw. Where two layers outline the same directory,
  * the one of higher priority does; a directory inside another is drawn after it.
  */
-function DirectoryOutlines({ districts, centerOffset, highlightLayers, cityDim }: DirectoryOutlinesProps) {
+function DirectoryOutlines({
+  districts,
+  centerOffset,
+  highlightLayers,
+  cityDim,
+  lift = 0,
+  liftDuration = DIRECTORY_OUTLINE_LIFT_DURATION,
+  liftTo,
+  occluded = false,
+}: DirectoryOutlinesProps) {
   const invalidate = useThree((s) => s.invalidate);
+  /** The lift as drawn, on its way from one asked-for height to the next. */
+  const liftRef = useRef({ from: lift, to: lift, now: lift, start: -1 });
+  /** The last lift asked for that was off the ground: what a line on its way to `liftTo` is a share of. */
+  const fullLiftRef = useRef(lift);
+  const liftToRef = useRef(liftTo);
+  liftToRef.current = liftTo;
 
   const groups = useMemo(() => {
     const chosen = new Map<string, HighlightLayer>();
@@ -1785,7 +1833,12 @@ function DirectoryOutlines({ districts, centerOffset, highlightLayers, cityDim }
       // Four sides to a directory, two ends to a side, three numbers to an end.
       const positions = new Float32Array(members.length * 24);
       const colors = new Float32Array(members.length * 24);
+      // A wall to a side: two triangles from the ground to the lifted line, put in place when drawn.
+      const wallPositions = new Float32Array(members.length * 72);
+      // Red, green, blue and how solid: solid at the lifted line, clear at the ground.
+      const wallColors = new Float32Array(members.length * 96);
       let deepest = 0;
+      const corners: Array<{ path: string; ground: Array<[number, number, number]> }> = [];
       members.forEach(({ district, layer, depth }, index) => {
         const { minX, maxX, minZ, maxZ } = district.worldBounds;
         const x0 = minX - centerOffset.x;
@@ -1799,6 +1852,16 @@ function DirectoryOutlines({ districts, centerOffset, highlightLayers, cityDim }
         );
         color.set(layer.color);
         for (let vertex = 0; vertex < 8; vertex++) color.toArray(colors, index * 24 + vertex * 3);
+        corners.push({
+          path: district.path,
+          ground: [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]],
+        });
+        // The six corners of a wall's two triangles, in the order above: only the lifted ones show.
+        const solid = [0, 0, 1, 0, 1, 1];
+        for (let vertex = 0; vertex < 24; vertex++) {
+          color.toArray(wallColors, index * 96 + vertex * 4);
+          wallColors[index * 96 + vertex * 4 + 3] = solid[vertex % 6];
+        }
         deepest = Math.max(deepest, depth);
       });
       const geometry = new LineSegmentsGeometry();
@@ -1809,38 +1872,153 @@ function DirectoryOutlines({ districts, centerOffset, highlightLayers, cityDim }
         linewidth: width,
         transparent: true,
         opacity,
-        depthTest: false,
+        depthTest: occluded,
         depthWrite: false,
       });
       const line = new LineSegments2(geometry, material);
       line.frustumCulled = false;
       // Over the buildings and their borders; a group that holds deeper directories over the others.
       line.renderOrder = 10 + Math.min(deepest, 99) * 0.01;
-      return { line, opacity };
+
+      // The line left on the ground under a lifted one: the same segments, fainter.
+      const groundMaterial = new LineMaterial({
+        vertexColors: true,
+        linewidth: width,
+        transparent: true,
+        opacity,
+        depthTest: occluded,
+        depthWrite: false,
+      });
+      // The lifted line moves, so the line left on the ground has segments of its own.
+      const groundGeometry = new LineSegmentsGeometry();
+      groundGeometry.setPositions(positions.slice());
+      groundGeometry.setColors(colors);
+      const ground = new LineSegments2(groundGeometry, groundMaterial);
+      ground.frustumCulled = false;
+      ground.renderOrder = line.renderOrder - 0.005;
+
+      const wallGeometry = new THREE.BufferGeometry();
+      wallGeometry.setAttribute('position', new THREE.BufferAttribute(wallPositions, 3));
+      wallGeometry.setAttribute('color', new THREE.BufferAttribute(wallColors, 4));
+      const walls = new THREE.Mesh(
+        wallGeometry,
+        new THREE.MeshBasicMaterial({
+          vertexColors: true,
+          transparent: true,
+          opacity,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      walls.frustumCulled = false;
+      walls.renderOrder = 9;
+      return { line, ground, walls, opacity, corners, positions, wallPositions };
     });
-  }, [districts, centerOffset, highlightLayers]);
+  }, [districts, centerOffset, highlightLayers, occluded]);
 
   useEffect(
     () => () => {
-      for (const { line } of groups) {
+      for (const { line, ground, walls } of groups) {
         line.geometry.dispose();
         line.material.dispose();
+        ground.geometry.dispose();
+        ground.material.dispose();
+        walls.geometry.dispose();
+        walls.material.dispose();
+      }
+    },
+    [groups],
+  );
+
+  /** Put the lines and walls where a lift of `now` world units has them. */
+  const place = useCallback(
+    (now: number) => {
+      const lifted = now > 0.01;
+      const share = fullLiftRef.current > 0 ? Math.min(1, now / fullLiftRef.current) : 0;
+      const targets = liftToRef.current;
+      for (const { line, ground, walls, corners, positions, wallPositions } of groups) {
+        corners.forEach(({ path, ground: at }, index) => {
+          const to = targets?.[path];
+          // Straight up, or part of the way to where the host wants this line.
+          // A line on its way to the host's corners leaves the ground straight up and level, as
+          // far as the highest of them, and only then swings across: a curve from each corner,
+          // by way of the point above it, to where it is wanted. So it clears the roofs before it
+          // comes forward, and does not cut through the buildings it stands round.
+          const peak = to ? Math.max(...to.map((corner) => corner[1])) : 0;
+          const up = at.map(([x, y, z], corner): [number, number, number] => {
+            const target = to?.[corner];
+            if (!target) return [x, y + now, z];
+            const stay = (1 - share) * (1 - share);
+            const over = 2 * (1 - share) * share;
+            const go = share * share;
+            return [
+              x * (stay + over) + target[0] * go,
+              y * stay + peak * over + target[1] * go,
+              z * (stay + over) + target[2] * go,
+            ];
+          });
+          for (let side = 0; side < 4; side++) {
+            const next = (side + 1) % 4;
+            positions.set([...up[side], ...up[next]], index * 24 + side * 6);
+            wallPositions.set(
+              [...at[side], ...at[next], ...up[next], ...at[side], ...up[next], ...up[side]],
+              index * 72 + side * 18,
+            );
+          }
+        });
+        // The line's segments live in one buffer, a start and an end to a segment.
+        const segments = (line.geometry.attributes.instanceStart as THREE.InterleavedBufferAttribute).data;
+        (segments.array as Float32Array).set(positions);
+        segments.needsUpdate = true;
+        walls.geometry.attributes.position.needsUpdate = true;
+        ground.visible = lifted;
+        walls.visible = lifted;
       }
     },
     [groups],
   );
 
   useLayoutEffect(() => {
-    for (const { line, opacity } of groups) line.material.opacity = opacity * cityDim;
+    for (const { line, ground, walls, opacity } of groups) {
+      line.material.opacity = opacity * cityDim;
+      ground.material.opacity = opacity * cityDim * DIRECTORY_OUTLINE_GROUND_OPACITY;
+      walls.material.opacity = opacity * cityDim * DIRECTORY_OUTLINE_WALL_OPACITY;
+    }
+    place(liftRef.current.now);
     invalidate();
-  }, [groups, cityDim, invalidate]);
+  }, [groups, cityDim, place, invalidate]);
+
+  useEffect(() => {
+    const state = liftRef.current;
+    if (lift > 0) fullLiftRef.current = lift;
+    if (state.to === lift) return;
+    state.from = state.now;
+    state.to = lift;
+    state.start = -1;
+    invalidate();
+  }, [lift, invalidate]);
+
+  useFrame(({ clock }) => {
+    const state = liftRef.current;
+    if (state.now === state.to) return;
+    if (state.start < 0) state.start = clock.elapsedTime;
+    const k = liftDuration <= 0 ? 1 : Math.min(1, ((clock.elapsedTime - state.start) * 1000) / liftDuration);
+    // Sine ease-in-out: it leaves the ground gently and settles gently.
+    state.now = k >= 1 ? state.to : state.from + (state.to - state.from) * (0.5 - 0.5 * Math.cos(Math.PI * k));
+    place(state.now);
+    invalidate();
+  });
 
   if (groups.length === 0) return null;
 
   return (
     <>
-      {groups.map(({ line }, index) => (
-        <primitive key={index} object={line} />
+      {groups.map(({ line, ground, walls }, index) => (
+        <group key={index}>
+          <primitive object={walls} />
+          <primitive object={ground} />
+          <primitive object={line} />
+        </group>
       ))}
     </>
   );
@@ -2127,6 +2305,26 @@ export interface CityContentProps {
   flatPatterns: FlatPattern[];
   /** Base building color fallback */
   defaultBuildingColor?: string;
+  /**
+   * Lift the lines of outlined directories (`renderStrategy: 'outline'`) this far off the ground,
+   * in world units: each line rises level, a fainter line stays on the ground, and translucent
+   * walls join the two. A change is eased. Default 0: the lines lie on the ground.
+   */
+  directoryOutlineLift?: number;
+  /** How long a change of `directoryOutlineLift` takes, in ms. Default 900. */
+  directoryOutlineLiftDuration?: number;
+  /**
+   * Where the lifted line of an outlined directory ends up, by directory path, in place of
+   * straight above it: see {@link DirectoryOutlineLiftTargets}. The line travels there as the lift
+   * completes, and its walls stretch with it. `directoryOutlineLift` must still be above 0 for the
+   * line to leave the ground; its size then only says when the line has arrived.
+   */
+  directoryOutlineLiftTo?: DirectoryOutlineLiftTargets;
+  /**
+   * Let the buildings hide the parts of an outline that are behind them, as they would a real
+   * line. Default false: outlines are drawn over the buildings and show from any angle.
+   */
+  directoryOutlineOccluded?: boolean;
   /** Callback when a building is clicked */
   onBuildingClick?: (building: CityBuilding, event: MouseEvent) => void;
   /** Callback when a building is hovered */
@@ -2197,6 +2395,10 @@ export function CityContent({
   dismissingPanelIds,
   onPanelDismissed,
   defaultBuildingColor,
+  directoryOutlineLift,
+  directoryOutlineLiftDuration,
+  directoryOutlineLiftTo,
+  directoryOutlineOccluded,
   districtAppearingProgress,
   modifiedFiles,
   transitionProgress = 0,
@@ -2380,6 +2582,10 @@ export function CityContent({
         centerOffset={centerOffset}
         highlightLayers={highlightLayers}
         cityDim={cityDim}
+        lift={directoryOutlineLift}
+        liftDuration={directoryOutlineLiftDuration}
+        liftTo={directoryOutlineLiftTo}
+        occluded={directoryOutlineOccluded}
       />
 
       <BuildingIcons
