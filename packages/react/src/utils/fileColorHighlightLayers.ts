@@ -114,6 +114,11 @@ export function createFileColorHighlightLayers(
   const unmatchedFilesBySuffix = new Map<string, string[]>();
   const noExtensionFiles: string[] = [];
 
+  // Suffixes by length (longest first) so compound extensions match before
+  // simple ones, e.g. .test.ts before .ts. Sorted once, not once per file: with
+  // 40,000 files the per-file sort was most of the time spent mounting a map.
+  const suffixesLongestFirst = Object.keys(suffixConfigs).sort((a, b) => b.length - a.length);
+
   files.forEach(file => {
     const filePath = file.path;
     const lastSlash = filePath.lastIndexOf('/');
@@ -145,12 +150,8 @@ export function createFileColorHighlightLayers(
     let extension: string | null = null;
     const lowerFileName = fileName.toLowerCase();
 
-    // Sort suffixes by length (longest first) to match compound extensions before simple ones
-    // e.g., .test.ts should be checked before .ts
-    const sortedSuffixes = Object.keys(suffixConfigs).sort((a, b) => b.length - a.length);
-
     // Check if any suffix config matches as a suffix of the filename
-    for (const suffix of sortedSuffixes) {
+    for (const suffix of suffixesLongestFirst) {
       if (lowerFileName.endsWith(suffix)) {
         extension = suffix;
         break;
