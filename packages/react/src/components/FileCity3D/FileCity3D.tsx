@@ -2022,9 +2022,18 @@ const AnimatedCamera = React.memo(function AnimatedCamera({
   // the live safeArea. Because the value is ALWAYS the overview height, drei can
   // never re-apply an inset height — so the height never snaps, on toggle OR on
   // resize. The owner owns both axes of the transition; height eases like the pan.
+  const seedRef = useRef<[number, number, number] | null>(null);
   const seedCameraPosition = useMemo<[number, number, number]>(() => {
+    // Once the first framing has been applied the seed has done its work, and is held as it is.
+    // A new value here is a commit-time write of the FLAT pose to camera.position, whatever the
+    // view: a host that scales the canvas (a CSS transform that changes its measured size by a
+    // fraction of a pixel on every frame) had its grown camera thrown to the overview height on
+    // each of those frames, with the owner easing it back and never arriving. After the first
+    // framing the per-frame owner alone answers a resize, in both views.
+    if (hasAppliedInitial.current && seedRef.current) return seedRef.current;
     const p = computeFlatPose();
-    return [p.camX, p.camY, p.camZ];
+    seedRef.current = [p.camX, p.camY, p.camZ];
+    return seedRef.current;
     // Key ONLY on the viewport, NOT the footprint or focus frame. drei re-applies
     // this `position` prop at commit whenever the memo's value changes, so any
     // dependency that moves during a transition snaps camera.position before the
