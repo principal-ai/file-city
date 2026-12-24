@@ -111,7 +111,8 @@ export type IsolationMode =
   | 'none' // Show all buildings normally
   | 'transparent' // Make non-highlighted buildings transparent
   | 'collapse' // Flatten non-highlighted buildings to ground level
-  | 'hide'; // Hide non-highlighted buildings entirely
+  | 'hide' // Hide non-highlighted buildings entirely
+  | 'fade'; // Ease non-highlighted buildings to `isolationOpacity`, where they stand
 
 // Animation configuration
 export interface AnimationConfig {
@@ -2313,6 +2314,7 @@ interface CitySceneProps {
   /** User-supplied highlight layers (no file-color layers) for visibility logic. */
   visibilityLayers: HighlightLayer[];
   isolationMode: IsolationMode;
+  isolationOpacity?: number;
   heightScaling: HeightScaling;
   linearScale: number;
   flatPatterns: FlatPattern[];
@@ -2353,6 +2355,7 @@ function CityScene({
   highlightLayers,
   visibilityLayers,
   isolationMode,
+  isolationOpacity,
   heightScaling,
   linearScale,
   flatPatterns,
@@ -2535,6 +2538,7 @@ function CityScene({
         highlightLayers={highlightLayers}
         visibilityLayers={visibilityLayers}
         isolationMode={isolationMode}
+        isolationOpacity={isolationOpacity}
         heightScaling={heightScaling}
         linearScale={linearScale}
         flatPatterns={flatPatterns}
@@ -2749,6 +2753,8 @@ interface MultiCitySceneProps {
   focusedSources?: CitySource[];
   /** Default alpha for sources outside `focusedSources` (0–1). Default 0.2. */
   dimOpacity?: number;
+  /** See {@link FileCity3DProps.sourceMoveDuration}. */
+  sourceMoveDuration?: number;
   /** Fired when the user clicks a repo's label (or the focused one again to
    *  reset). The host feeds it back via `focusedSources` — single source of
    *  truth for focus. */
@@ -2786,6 +2792,7 @@ function MultiCityScene({
   gridGap,
   focusedSources,
   dimOpacity = 0.2,
+  sourceMoveDuration,
   onSourceFocusChange,
   cameraReady,
 }: MultiCitySceneProps) {
@@ -2940,7 +2947,7 @@ function MultiCityScene({
         // entirely rather than leave a floating chip over a dimmed city.
         const dimmed = focusedOffsetSet !== null && !isFocused;
         return (
-          <React.Fragment key={s.label ?? i}>
+          <React.Fragment key={s.id ?? s.label ?? i}>
             <CityContent
               cityData={s.cityData}
               onBuildingHover={onBuildingHover}
@@ -2956,6 +2963,8 @@ function MultiCityScene({
               highlightLayers={s.highlightLayers ?? []}
               visibilityLayers={s.visibilityLayers ?? []}
               isolationMode={s.isolationMode ?? 'none'}
+              isolationOpacity={s.isolationOpacity}
+              offsetEaseMs={sourceMoveDuration}
               heightScaling={heightScaling}
               linearScale={linearScale}
               flatPatterns={flatPatterns}
@@ -3069,6 +3078,17 @@ export interface FileCity3DProps {
   highlightLayers?: HighlightLayer[];
   /** How to handle non-highlighted buildings when highlights are active */
   isolationMode?: IsolationMode;
+  /**
+   * Opacity (0–1) the non-highlighted buildings ease to in 'fade' isolation. Default 0: they
+   * fade out where they stand, keeping their place and their district outlines.
+   */
+  isolationOpacity?: number;
+  /**
+   * How long, in ms, a city takes to travel when its `positionOffset` changes. Default 0 (placed
+   * at once). Set it and a host can pull cities apart by changing their offsets once: the move
+   * is eased inside the component, with no render and no rebuild per frame.
+   */
+  sourceMoveDuration?: number;
   /**
    * Opacity for dimmed buildings in transparent isolation mode (0–1). Also
    * doubles as the default alpha applied to sources outside
@@ -3277,6 +3297,14 @@ export interface CitySource {
   visibilityLayers?: HighlightLayer[];
   /** Per-city isolation mode for non-highlighted buildings. Default: 'none'. */
   isolationMode?: IsolationMode;
+  /** Per-city opacity for the non-highlighted buildings in 'fade' isolation. Default 0. */
+  isolationOpacity?: number;
+  /**
+   * A name for this city that is not shown. Cities are told apart by it across renders, so one
+   * added or removed elsewhere in the list does not rebuild this one. Falls back to `label`,
+   * then to the place in the list.
+   */
+  id?: string;
   /** Per-city directory focus (collapses non-matching buildings). */
   focusDirectory?: string | null;
   /** Per-city color for the focused directory. */
@@ -3350,6 +3378,8 @@ export function FileCity3D({
   onPanelDismissed,
   highlightLayers: externalHighlightLayers,
   isolationMode: externalIsolationMode,
+  isolationOpacity,
+  sourceMoveDuration,
   dimOpacity = 0.2,
   isLoading = false,
   loadingMessage = 'Loading file city...',
@@ -3658,6 +3688,7 @@ export function FileCity3D({
             gridGap={gridGap}
             focusedSources={focusedSources}
             dimOpacity={dimOpacity}
+            sourceMoveDuration={sourceMoveDuration}
             onSourceFocusChange={onSourceFocusChange}
             safeArea={safeArea}
             growProgress={growProgress}
@@ -3702,6 +3733,7 @@ export function FileCity3D({
               highlightLayers={highlightLayers}
               visibilityLayers={visibilityLayers}
               isolationMode={isolationMode}
+              isolationOpacity={isolationOpacity}
               heightScaling={heightScaling}
               linearScale={linearScale}
               flatPatterns={flatPatterns}

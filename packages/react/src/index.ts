@@ -83,6 +83,8 @@ export type {
 
 // Package-separation helpers (build before/after states for the transition)
 export { buildPackageSources } from './utils/buildPackageSources';
+export { splitCityByRoots, REST_PIECE } from './utils/splitCityByRoots';
+export type { CityPiece } from './utils/splitCityByRoots';
 export type {
   PackageSourceInput,
   PackageCitySource,

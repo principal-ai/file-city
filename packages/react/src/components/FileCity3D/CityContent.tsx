@@ -51,7 +51,9 @@ export type IsolationMode =
   | 'none'
   | 'transparent'
   | 'collapse'
-  | 'hide';
+  | 'hide'
+  /** Ease the buildings outside the highlight to `isolationOpacity`, where they stand. */
+  | 'fade';
 
 export interface AnimationConfig {
   startFlat?: boolean;
@@ -321,6 +323,8 @@ interface BuildingEdgesProps {
   springDuration: number;
   heightMultipliersRef: React.MutableRefObject<Float32Array | null>;
   hiddenRef?: React.MutableRefObject<Uint8Array | null>;
+  /** Each building's own opacity ('fade' isolation): its edges go once it is mostly gone. */
+  alphaRef?: React.MutableRefObject<Float32Array | null>;
   /** Counts the frames on which the buildings moved: the heights this reads have changed when it has. */
   instanceVersionRef: React.MutableRefObject<number>;
 }
@@ -333,6 +337,7 @@ function BuildingEdges({
   springDuration,
   heightMultipliersRef,
   hiddenRef,
+  alphaRef,
   instanceVersionRef,
 }: BuildingEdgesProps) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
@@ -369,7 +374,7 @@ function BuildingEdges({
 
     edgeData.forEach((edge, idx) => {
       const { x, z, fullHeight, staggerDelayMs, buildingIndex } = edge;
-      const isHidden = hiddenRef?.current?.[buildingIndex] === 1;
+      const isHidden = hiddenRef?.current?.[buildingIndex] === 1 || (alphaRef?.current?.[buildingIndex] ?? 1) < 0.35;
 
       if (isHidden) {
         tempObject.position.set(x, baseOffset, z);
@@ -805,6 +810,8 @@ interface InstancedBuildingsProps {
   modifiedFiles?: Record<string, { lineDelta: number }>;
   /** Whole-city alpha multiplier (0–1), eased per-frame toward full opacity. */
   cityDim?: number;
+  /** Opacity of the buildings outside the highlight in 'fade' isolation. */
+  isolationOpacity?: number;
 }
 
 function InstancedBuildings({
@@ -827,6 +834,7 @@ function InstancedBuildings({
   defaultBuildingColor,
   modifiedFiles,
   cityDim = 1,
+  isolationOpacity = 0,
 }: InstancedBuildingsProps) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const startTimeRef = useRef<number | null>(null);
@@ -847,6 +855,12 @@ function InstancedBuildings({
   const dimMultipliersRef = useRef<Float32Array | null>(null);
   const targetDimRef = useRef<Float32Array | null>(null);
   const hiddenRef = useRef<Uint8Array | null>(null);
+  // 'fade' isolation: each building's own opacity, where it is and where it is going, and the
+  // buffer the shader reads it from.
+  const alphaRef = useRef<Float32Array | null>(null);
+  const targetAlphaRef = useRef<Float32Array | null>(null);
+  const alphaAttributeRef = useRef<THREE.InstancedBufferAttribute | null>(null);
+  const anyFadedRef = useRef(false);
   // Counted up on each frame that moves the buildings, for the edges and borders that follow them.
   const instanceVersionRef = useRef(0);
   const rest = useInstanceRest();
@@ -918,6 +932,8 @@ function InstancedBuildings({
     const dim = new Float32Array(count).fill(initialDim);
     const targetDim = new Float32Array(count).fill(initialDim);
     const hidden = new Uint8Array(count);
+    const alpha = new Float32Array(count).fill(1);
+    const targetAlpha = new Float32Array(count).fill(1);
     const fresh = new Uint8Array(count);
     if (prevPaths && prevHeight) {
       const prevIndex = new Map(prevPaths.map((path, i) => [path, i]));
@@ -933,6 +949,8 @@ function InstancedBuildings({
         dim[i] = dimMultipliersRef.current![j];
         targetDim[i] = targetDimRef.current![j];
         hidden[i] = hiddenRef.current![j];
+        alpha[i] = alphaRef.current?.[j] ?? 1;
+        targetAlpha[i] = targetAlphaRef.current?.[j] ?? 1;
       });
     }
     heightMultipliersRef.current = height;
@@ -940,6 +958,8 @@ function InstancedBuildings({
     dimMultipliersRef.current = dim;
     targetDimRef.current = targetDim;
     hiddenRef.current = hidden;
+    alphaRef.current = alpha;
+    targetAlphaRef.current = targetAlpha;
     freshRef.current = fresh;
     multiplierPathsRef.current = buildings.map(b => b.path);
   }, [buildings, hasModifiedFilesIsolation]);
@@ -973,6 +993,7 @@ function InstancedBuildings({
       let shouldCollapse = false;
       let shouldDim = false;
       let shouldHide = false;
+      let shouldFade = false;
 
       const isInFocusDirectory = focusDirectory
         ? isPathInDirectory(building.path, focusDirectory)
@@ -1001,6 +1022,13 @@ function InstancedBuildings({
         shouldCollapse = !isSpecificallyHighlighted;
       } else if ((hasActiveHighlightLayers || hasModifiedFilesIsolation) && isolationMode === 'hide') {
         shouldHide = !isSpecificallyHighlighted;
+      } else if ((hasActiveHighlightLayers || hasModifiedFilesIsolation) && isolationMode === 'fade') {
+        shouldFade = !isSpecificallyHighlighted;
+      }
+      if (focusDirectory && isolationMode === 'fade') {
+        // With a focused directory, 'fade' fades what is outside it and leaves it standing.
+        shouldCollapse = false;
+        shouldFade = !isInFocusDirectory || shouldFade;
       }
 
       if (shouldCollapse || shouldDim) {
@@ -1010,13 +1038,31 @@ function InstancedBuildings({
       }
       targetDimRef.current![index] = shouldCollapse ? 0 : 1;
       hiddenRef.current![index] = shouldHide ? 1 : 0;
+      if (targetAlphaRef.current) targetAlphaRef.current[index] = shouldFade ? isolationOpacity : 1;
       if (freshRef.current?.[index]) {
+        if (alphaRef.current && targetAlphaRef.current) alphaRef.current[index] = targetAlphaRef.current[index];
         heightMultipliersRef.current![index] = targetMultipliersRef.current![index];
         dimMultipliersRef.current![index] = targetDimRef.current![index];
         freshRef.current[index] = 0;
       }
     });
-  }, [focusDirectory, buildings, visibilityLayers, isolationMode, hasActiveHighlightLayers, narrowedDirectories, hasModifiedFilesIsolation, modifiedFiles]);
+    // Something may now be on its way to another opacity: the frame loop has to run to take it there.
+    invalidate();
+  }, [focusDirectory, buildings, visibilityLayers, isolationMode, isolationOpacity, hasActiveHighlightLayers, narrowedDirectories, hasModifiedFilesIsolation, modifiedFiles]);
+
+  // The shader takes each building's opacity from a buffer of its own. The material is patched
+  // once; the buffer is made again whenever the number of buildings changes.
+  const patchMaterial = useCallback((shader: { vertexShader: string; fragmentShader: string }) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float instanceAlpha;\nvarying float vInstanceAlpha;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvInstanceAlpha = instanceAlpha;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vInstanceAlpha;')
+      .replace(
+        '#include <color_fragment>',
+        '#include <color_fragment>\ndiffuseColor.a *= vInstanceAlpha;\nif (diffuseColor.a < 0.004) discard;',
+      );
+  }, []);
 
   const buildingData = useMemo(() => {
     const staggerStep = resolveStaggerDelay(animationConfig, staggerIndices.length);
@@ -1056,6 +1102,21 @@ function InstancedBuildings({
       for (let i = 0; i < dimMultipliersRef.current.length; i++) {
         dimMultipliersRef.current[i] = targetDimRef.current[i];
       }
+    }
+
+    const geometry = meshRef.current.geometry;
+    const existing = geometry.getAttribute('instanceAlpha') as THREE.InstancedBufferAttribute | undefined;
+    if (!existing || existing.count !== buildingData.length) {
+      const attribute = new THREE.InstancedBufferAttribute(new Float32Array(buildingData.length).fill(1), 1);
+      attribute.setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute('instanceAlpha', attribute);
+      alphaAttributeRef.current = attribute;
+    } else {
+      alphaAttributeRef.current = existing;
+    }
+    if (alphaRef.current && alphaAttributeRef.current) {
+      (alphaAttributeRef.current.array as Float32Array).set(alphaRef.current.subarray(0, buildingData.length));
+      alphaAttributeRef.current.needsUpdate = true;
     }
 
     buildingData.forEach((data, instanceIndex) => {
@@ -1120,7 +1181,7 @@ function InstancedBuildings({
     if (buildingMaterialRef.current) {
       const mat = buildingMaterialRef.current;
       mat.opacity = cityDimRef.current;
-      const wantTransparent = cityDimRef.current < 0.999;
+      const wantTransparent = cityDimRef.current < 0.999 || anyFadedRef.current;
       if (mat.transparent !== wantTransparent) {
         mat.transparent = wantTransparent;
         mat.needsUpdate = true;
@@ -1143,8 +1204,21 @@ function InstancedBuildings({
     const animStartTime = startTimeRef.current ?? currentTime;
     const collapseSpeed = 0.08;
     const SETTLE_EPS = 0.001;
+    const alphas = alphaRef.current;
+    const targetAlphas = targetAlphaRef.current;
+    const alphaBuffer = alphaAttributeRef.current?.array as Float32Array | undefined;
+    let anyFaded = false;
 
     buildingData.forEach((data, instanceIndex) => {
+      if (alphas && targetAlphas) {
+        let a = alphas[instanceIndex] + (targetAlphas[instanceIndex] - alphas[instanceIndex]) * collapseSpeed;
+        if (Math.abs(targetAlphas[instanceIndex] - a) < SETTLE_EPS) a = targetAlphas[instanceIndex];
+        else stillAnimating = true;
+        alphas[instanceIndex] = a;
+        if (a < 0.999) anyFaded = true;
+        if (alphaBuffer && instanceIndex < alphaBuffer.length) alphaBuffer[instanceIndex] = a;
+      }
+
       const { width, depth, fullHeight, x, z, staggerDelayMs } = data;
       const isHidden = hiddenRef.current?.[instanceIndex] === 1;
 
@@ -1215,6 +1289,8 @@ function InstancedBuildings({
     if (meshRef.current.instanceColor) {
       meshRef.current.instanceColor.needsUpdate = true;
     }
+    if (alphaAttributeRef.current) alphaAttributeRef.current.needsUpdate = true;
+    anyFadedRef.current = anyFaded;
     meshRef.current.computeBoundingSphere();
     rest.settle(stillAnimating);
     instanceVersionRef.current += 1;
@@ -1286,7 +1362,7 @@ function InstancedBuildings({
         frustumCulled={false}
       >
         <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial ref={buildingMaterialRef} />
+        <meshBasicMaterial ref={buildingMaterialRef} onBeforeCompile={patchMaterial} />
       </instancedMesh>
 
       <BuildingEdges
@@ -1297,6 +1373,7 @@ function InstancedBuildings({
         springDuration={springDuration}
         heightMultipliersRef={heightMultipliersRef}
         hiddenRef={hiddenRef}
+        alphaRef={alphaRef}
         instanceVersionRef={instanceVersionRef}
       />
 
@@ -1338,6 +1415,8 @@ interface BuildingIconsProps {
   modifiedFiles?: Record<string, { lineDelta: number }>;
   /** Whole-city alpha multiplier (0–1) applied to every icon. */
   cityDim?: number;
+  /** Opacity of the icons outside the highlight in 'fade' isolation. */
+  isolationOpacity?: number;
 }
 
 /** One icon in a batch: where it sits, how tall its building grows, and how big it is drawn. */
@@ -1450,6 +1529,7 @@ function BuildingIcons({
   hasActiveHighlights,
   modifiedFiles,
   cityDim = 1,
+  isolationOpacity = 0,
 }: BuildingIconsProps) {
   const narrowedDirectories = useMemo(() => {
     const dirs: string[] = [];
@@ -1524,7 +1604,7 @@ function BuildingIcons({
       const [width, , depth] = building.dimensions;
       const minDimension = Math.min(width, depth);
       const iconSize = minDimension * (icon.size || 0.6) * 1.7;
-      const opacity = shouldDim && isolationMode === 'transparent' ? 0.3 : 1;
+      const opacity = !shouldDim ? 1 : isolationMode === 'transparent' ? 0.3 : isolationMode === 'fade' ? isolationOpacity : 1;
 
       const key = `${texture.uuid}:${opacity}`;
       let batch = byKey.get(key);
@@ -1535,7 +1615,7 @@ function BuildingIcons({
       batch.instances.push({ x, z, targetHeight, iconSize });
     }
     return Array.from(byKey, ([key, batch]) => ({ key, ...batch }));
-  }, [buildingsWithIcons, isolationMode]);
+  }, [buildingsWithIcons, isolationMode, isolationOpacity]);
 
   return (
     <>
@@ -1721,14 +1801,45 @@ interface DistrictOutlinesProps {
   /** The highlight colour of each directory that has one, by path. */
   highlightColors: Map<string, string>;
   appearingProgress?: Record<string, number>;
+  /** Whole-city alpha (0–1): the outlines ease to it with the buildings, so a hidden city leaves no frame behind. */
+  cityDim?: number;
 }
 
 /**
  * The outline of every directory, as one set of line segments: one draw for the city, where a
  * line object for each directory is one draw for each, on every frame.
  */
-function DistrictOutlines({ districts, centerOffset, highlightColors, appearingProgress }: DistrictOutlinesProps) {
+function DistrictOutlines({ districts, centerOffset, highlightColors, appearingProgress, cityDim = 1 }: DistrictOutlinesProps) {
   const invalidate = useThree((s) => s.invalidate);
+  const outlineMaterialRef = useRef<THREE.LineBasicMaterial>(null);
+  const outlineDimRef = useRef(cityDim);
+  const outlineEaseRef = useRef<{ start: number; from: number; to: number } | null>(null);
+  useEffect(() => {
+    invalidate();
+  }, [cityDim, invalidate]);
+  // The same 0.7 s smoothstep the buildings take to a new `cityDim`.
+  useFrame(({ clock }) => {
+    const material = outlineMaterialRef.current;
+    if (!material) return;
+    let dim = outlineDimRef.current;
+    if (Math.abs(cityDim - dim) > 0.001) {
+      let ease = outlineEaseRef.current;
+      if (!ease || ease.to !== cityDim) {
+        ease = { start: clock.elapsedTime, from: dim, to: cityDim };
+        outlineEaseRef.current = ease;
+      }
+      const t = Math.min(1, (clock.elapsedTime - ease.start) / 0.7);
+      dim = ease.from + (ease.to - ease.from) * (t * t * (3 - 2 * t));
+      if (t >= 1) outlineEaseRef.current = null;
+      outlineDimRef.current = dim;
+      invalidate();
+    }
+    if (material.opacity !== dim) {
+      material.opacity = dim;
+      material.transparent = dim < 0.999;
+      material.needsUpdate = true;
+    }
+  });
 
   const geometry = useMemo(() => {
     // Four sides to a directory, two ends to a side, three numbers to an end.
@@ -1770,7 +1881,7 @@ function DistrictOutlines({ districts, centerOffset, highlightColors, appearingP
 
   return (
     <lineSegments geometry={geometry} renderOrder={-1} frustumCulled={false}>
-      <lineBasicMaterial vertexColors depthWrite={false} />
+      <lineBasicMaterial ref={outlineMaterialRef} vertexColors depthWrite={false} />
     </lineSegments>
   );
 }
@@ -2351,6 +2462,13 @@ export interface CityContentProps {
   visibilityLayers: HighlightLayer[];
   /** How to handle non-highlighted buildings */
   isolationMode: IsolationMode;
+  /** Opacity (0–1) of the buildings outside the highlight in 'fade' isolation. Default 0. */
+  isolationOpacity?: number;
+  /**
+   * How long, in ms, this city takes to travel when `positionOffset` changes. Default 0: it is
+   * placed at once. The move is eased inside the component, with no render per frame.
+   */
+  offsetEaseMs?: number;
   /** Height scaling mode */
   heightScaling: HeightScaling;
   /** Scale factor for linear height mode */
@@ -2458,8 +2576,42 @@ export function CityContent({
   transitionProgress = 0,
   positionOffset = { x: 0, z: 0 },
   cityDim = 1,
+  isolationOpacity = 0,
+  offsetEaseMs = 0,
 }: CityContentProps) {
   const invalidate = useThree((s) => s.invalidate);
+  // Where the city is drawn. With `offsetEaseMs` it travels to a new `positionOffset`; without,
+  // it is placed there in the same commit, as it always was.
+  const placeRef = useRef<THREE.Group>(null);
+  const travelRef = useRef<{ start: number | null; from: { x: number; z: number }; to: { x: number; z: number } } | null>(null);
+  const placedRef = useRef(false);
+  useLayoutEffect(() => {
+    const group = placeRef.current;
+    if (!group) return;
+    if (!placedRef.current || offsetEaseMs <= 0) {
+      group.position.set(positionOffset.x, 0, positionOffset.z);
+      travelRef.current = null;
+      placedRef.current = true;
+    } else if (group.position.x !== positionOffset.x || group.position.z !== positionOffset.z) {
+      travelRef.current = {
+        start: null,
+        from: { x: group.position.x, z: group.position.z },
+        to: { x: positionOffset.x, z: positionOffset.z },
+      };
+    }
+    invalidate();
+  }, [positionOffset.x, positionOffset.z, offsetEaseMs, invalidate]);
+  useFrame(({ clock }) => {
+    const travel = travelRef.current;
+    const group = placeRef.current;
+    if (!travel || !group) return;
+    if (travel.start === null) travel.start = clock.elapsedTime;
+    const t = Math.min(1, ((clock.elapsedTime - travel.start) * 1000) / offsetEaseMs);
+    const p = t * t * (3 - 2 * t);
+    group.position.set(travel.from.x + (travel.to.x - travel.from.x) * p, 0, travel.from.z + (travel.to.z - travel.from.z) * p);
+    if (t >= 1) travelRef.current = null;
+    invalidate();
+  });
   useEffect(() => { invalidate(); });
 
   const centerOffset = useMemo(
@@ -2580,16 +2732,14 @@ export function CityContent({
     return new Map(layerDistrictColors).set(buildingFocusDirectory, buildingFocusColor);
   }, [layerDistrictColors, buildingFocusDirectory, buildingFocusColor]);
 
-  const ox = positionOffset.x;
-  const oz = positionOffset.z;
-
   return (
-    <group position={[ox, 0, oz]}>
+    <group ref={placeRef}>
       <DistrictOutlines
         districts={cityData.districts}
         centerOffset={centerOffset}
         highlightColors={districtColors}
         appearingProgress={districtAppearingProgress}
+        cityDim={cityDim}
       />
 
       <DistrictLabels
@@ -2617,6 +2767,7 @@ export function CityContent({
         highlightLayers={highlightLayers}
         visibilityLayers={visibilityLayers}
         isolationMode={isolationMode}
+        isolationOpacity={isolationOpacity}
         defaultBuildingColor={defaultBuildingColor}
         modifiedFiles={modifiedFiles}
         cityDim={cityDim}
@@ -2652,6 +2803,7 @@ export function CityContent({
         highlightLayers={highlightLayers}
         visibilityLayers={visibilityLayers}
         isolationMode={isolationMode}
+        isolationOpacity={isolationOpacity}
         hasActiveHighlights={activeHighlights}
         modifiedFiles={modifiedFiles}
         cityDim={cityDim}

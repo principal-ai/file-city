@@ -1679,7 +1679,7 @@ function ArchitectureMapHighlightLayersInner({
           g.defaultBuildingColor ?? resolvedDefaultBuildingColor,
           showFileNames,
           resolvedHoverBorderColor,
-          g.isolationMode,
+          g.isolationMode === 'fade' ? 'transparent' : g.isolationMode,
           dimOpacity,
           groupHasHighlights,
           showFileTypeIcons,
@@ -1718,7 +1718,8 @@ function ArchitectureMapHighlightLayersInner({
         resolvedDefaultBuildingColor,
         showFileNames,
         resolvedHoverBorderColor,
-        isolationMode,
+        // The flat map has no eased fade of its own: there 'fade' draws as 'transparent'.
+        isolationMode === 'fade' ? 'transparent' : isolationMode,
         dimOpacity,
         hasActiveHighlights,
         showFileTypeIcons,
