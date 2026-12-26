@@ -28,6 +28,11 @@ export interface RepoSkylineProps {
   repos: SkylineRepo[];
   /** Repositories to light. The others dim. Empty or null leaves every one as it is. */
   highlightedIds?: ReadonlySet<string> | null;
+  /**
+   * Repositories laid flat: lit, and their blocks sunk to plates on the ground, each still where
+   * it stood. For when something finer is drawn over a repository, standing on its blocks' ground.
+   */
+  flatIds?: ReadonlySet<string> | null;
   /** Space between repositories, in the same units as their footprints. */
   gap?: number;
   backgroundColor?: string;
@@ -50,6 +55,22 @@ export interface RepoSkylineProps {
    * back. Default is low and close, looking across the roofs: `{ height: 0.09, distance: 0.5 }`.
    */
   cameraPose?: { height: number; distance: number };
+  /**
+   * The repository the camera flies to and stands over, by id. Null, or an id that is not here,
+   * is the whole skyline again. The first pose is taken at once; every change after is flown.
+   */
+  focusId?: string | null;
+  /**
+   * Where the camera stands over the repository it is on, in multiples of that repository's
+   * longer side. Default `{ height: 1.0, distance: 1.1 }`: above and in front, looking down at it.
+   * `fov` is the lens it has there, in degrees, changed on the way: give the pose and lens of
+   * another view of the same repository and the flight ends on exactly that view.
+   */
+  focusPose?: { height: number; distance: number; fov?: number };
+  /** Seconds a flight takes. Default 1.4. */
+  flightSeconds?: number;
+  /** Told when a flight lands, with the repository landed on, or null for the whole skyline. */
+  onFlightEnd?: (focusId: string | null) => void;
   /** Fades the far repositories into the background. Default true. */
   fog?: boolean;
   /**
@@ -98,6 +119,9 @@ export interface SkylineLayout {
   instances: number;
   tallest: number;
 }
+
+/** The lens the whole skyline is seen through, in degrees. */
+const SKYLINE_FOV = 38;
 
 const SkylineLayoutContext = createContext<SkylineLayout | null>(null);
 
@@ -239,6 +263,7 @@ function createBlockGeometry(): THREE.BufferGeometry {
 interface SkylineUniforms {
   uRepoState: { value: THREE.DataTexture | null };
   uHighlight: { value: THREE.Color };
+  uBackground: { value: THREE.Color };
   uDim: { value: number };
   uLift: { value: number };
   uSink: { value: number };
@@ -255,6 +280,7 @@ function createBlockMaterial(uniforms: SkylineUniforms): THREE.MeshBasicMaterial
         attribute float aRepo;
         uniform sampler2D uRepoState;
         uniform vec3 uHighlight;
+        uniform vec3 uBackground;
         uniform float uDim;
         uniform float uLift;
         uniform float uSink;`,
@@ -262,16 +288,19 @@ function createBlockMaterial(uniforms: SkylineUniforms): THREE.MeshBasicMaterial
       .replace(
         '#include <color_vertex>',
         `#include <color_vertex>
-        // -1 dimmed, 0 as it is, 1 lit.
+        // -1 dimmed, 0 as it is, 1 lit, 2 lit and laid flat.
         float repoState = texelFetch(uRepoState, ivec2(int(aRepo + 0.5), 0), 0).r;
-        float repoLit = max(repoState, 0.0);
+        float repoLit = clamp(repoState, 0.0, 1.0);
+        float repoFlat = clamp(repoState - 1.0, 0.0, 1.0);
         float repoDimmed = max(-repoState, 0.0);
-        vColor.rgb = mix(vColor.rgb * mix(1.0, uDim, repoDimmed), uHighlight * color.rgb, repoLit);`,
+        // Laid flat it is ground for something else to stand on, so it gives up half its colour.
+        // Dimmed, it goes toward what is behind it, so at nothing it is gone and not a black shape.
+        vColor.rgb = mix(mix(uBackground, vColor.rgb, mix(1.0, uDim, repoDimmed)), uHighlight * color.rgb, repoLit * (1.0 - 0.5 * repoFlat));`,
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        transformed.y *= 1.0 + uLift * repoLit - uSink * repoDimmed;`,
+        transformed.y *= (1.0 + uLift * repoLit - uSink * repoDimmed) * mix(1.0, 0.012, repoFlat);`,
       );
   };
   return material;
@@ -406,18 +435,19 @@ function RoofIcons({
           // The picture's own cell of the texture. Rows are counted from the top of it.
           vMapUv = (uv + vec2(mod(aCell, uGrid), uGrid - 1.0 - floor(aCell / uGrid))) / uGrid;
           float repoState = texelFetch(uRepoState, ivec2(int(aRepo + 0.5), 0), 0).r;
-          float repoLit = max(repoState, 0.0);
+          float repoLit = clamp(repoState, 0.0, 1.0);
+          float repoFlat = clamp(repoState - 1.0, 0.0, 1.0);
           float repoDimmed = max(-repoState, 0.0);
           vRoofDim = mix(1.0, uDim, repoDimmed);`,
         )
         .replace(
           '#include <begin_vertex>',
           `#include <begin_vertex>
-          transformed.y *= 1.0 + uLift * repoLit - uSink * repoDimmed;`,
+          transformed.y *= (1.0 + uLift * repoLit - uSink * repoDimmed) * mix(1.0, 0.012, repoFlat);`,
         );
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', '#include <common>\nvarying float vRoofDim;')
-        .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb *= vRoofDim;');
+        .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a *= vRoofDim;');
     };
 
     const made = new THREE.InstancedMesh(square, material, roofs.length);
@@ -449,6 +479,8 @@ function RoofIcons({
 interface SkylineSceneProps {
   layout: SkylineLayout;
   highlightedIds: ReadonlySet<string> | null;
+  flatIds: ReadonlySet<string> | null;
+  backgroundColor: string;
   blockColor: string;
   highlightColor: string;
   dimBrightness: number;
@@ -459,6 +491,12 @@ interface SkylineSceneProps {
   transitionSeconds: number;
   cameraHeight: number;
   cameraDistance: number;
+  focusId: string | null;
+  focusHeight: number;
+  focusDistance: number;
+  focusFov: number;
+  flightSeconds: number;
+  onFlightEnd?: (focusId: string | null) => void;
   icons?: Record<string, string>;
   onStats?: (stats: SkylineStats) => void;
   children?: React.ReactNode;
@@ -467,6 +505,8 @@ interface SkylineSceneProps {
 function SkylineScene({
   layout,
   highlightedIds,
+  flatIds,
+  backgroundColor,
   blockColor,
   highlightColor,
   dimBrightness,
@@ -477,6 +517,12 @@ function SkylineScene({
   transitionSeconds,
   cameraHeight,
   cameraDistance,
+  focusId,
+  focusHeight,
+  focusDistance,
+  focusFov,
+  flightSeconds,
+  onFlightEnd,
   icons,
   onStats,
   children,
@@ -490,6 +536,7 @@ function SkylineScene({
     () => ({
       uRepoState: { value: null },
       uHighlight: { value: new THREE.Color() },
+      uBackground: { value: new THREE.Color() },
       uDim: { value: 1 },
       uLift: { value: 0 },
       uSink: { value: 0 },
@@ -558,38 +605,95 @@ function SkylineScene({
     return () => owned.dispose();
   }, [layout, mesh, geometry, blockColor, invalidate]);
 
+  const dimTo = useMemo(() => ({ current: 1, started: false }), []);
   useLayoutEffect(() => {
     uniforms.uHighlight.value.set(highlightColor);
-    uniforms.uDim.value = dimBrightness;
+    uniforms.uBackground.value.set(backgroundColor);
+    // How bright the dimmed are is moved to, not set, so they can be faded out and back.
+    dimTo.current = dimBrightness;
+    if (dimTo.started === false) {
+      dimTo.started = true;
+      uniforms.uDim.value = dimBrightness;
+    }
     uniforms.uLift.value = highlightLift;
     uniforms.uSink.value = dimSink;
     invalidate();
-  }, [uniforms, highlightColor, dimBrightness, highlightLift, dimSink, invalidate]);
+  }, [uniforms, highlightColor, backgroundColor, dimBrightness, highlightLift, dimSink, dimTo, invalidate]);
 
   useLayoutEffect(() => {
     const any = !!highlightedIds && highlightedIds.size > 0;
     layout.placed.forEach(({ repo }, index) => {
-      state.target[index] = any ? (highlightedIds!.has(repo.id) ? 1 : -1) : 0;
+      state.target[index] = flatIds?.has(repo.id) ? 2 : any ? (highlightedIds!.has(repo.id) ? 1 : -1) : 0;
     });
     state.moving = true;
     invalidate();
-  }, [layout, highlightedIds, state, invalidate]);
-
-  // Low and to one side, looking across the roofs, so the far repositories fade into the fog.
-  useLayoutEffect(() => {
-    const { size, tallest } = layout;
-    camera.position.set(0, size * cameraHeight + tallest, size * cameraDistance);
-    camera.near = size / 500;
-    camera.far = size * 4;
-    camera.lookAt(0, tallest * 0.5, size * 0.05);
-    camera.updateProjectionMatrix();
-    invalidate();
-  }, [camera, layout, cameraHeight, cameraDistance, invalidate]);
+  }, [layout, highlightedIds, flatIds, state, invalidate]);
 
   const reducedMotion = useMemo(
     () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
     [],
   );
+
+  // Over the whole skyline the camera is low and back, looking across the roofs, so the far
+  // repositories fade into the fog. Over one repository it is above and in front of it, looking
+  // down. Going from one to the other is a flight: where it stands and where it looks are both
+  // carried along, so what it is flying to stays in view the whole way.
+  const flight = useRef({
+    laidOut: null as SkylineLayout | null,
+    at: new THREE.Vector3(),
+    looking: new THREE.Vector3(),
+    from: new THREE.Vector3(),
+    fromLooking: new THREE.Vector3(),
+    to: new THREE.Vector3(),
+    toLooking: new THREE.Vector3(),
+    lens: SKYLINE_FOV,
+    fromLens: SKYLINE_FOV,
+    toLens: SKYLINE_FOV,
+    progress: 1,
+    landing: null as string | null,
+  });
+  const landed = useRef(onFlightEnd);
+  landed.current = onFlightEnd;
+  useLayoutEffect(() => {
+    const { size, tallest } = layout;
+    const f = flight.current;
+    const on = focusId == null ? undefined : layout.placed.find(({ repo }) => repo.id === focusId);
+    if (on) {
+      const side = Math.max(on.repo.width, on.repo.depth);
+      const x = on.x + on.repo.width / 2;
+      const z = on.z + on.repo.depth / 2;
+      f.to.set(x, side * focusHeight, z + side * focusDistance);
+      f.toLooking.set(x, 0, z);
+      f.toLens = focusFov;
+    } else {
+      f.toLens = SKYLINE_FOV;
+      f.to.set(0, size * cameraHeight + tallest, size * cameraDistance);
+      f.toLooking.set(0, tallest * 0.5, size * 0.05);
+    }
+    f.landing = on ? on.repo.id : null;
+    camera.near = size / 500;
+    camera.far = size * 4;
+    // A skyline laid out anew is stood over at once: there is nowhere to have flown from.
+    if (f.laidOut !== layout || reducedMotion || flightSeconds <= 0) {
+      const first = f.laidOut === null;
+      f.laidOut = layout;
+      f.at.copy(f.to);
+      f.looking.copy(f.toLooking);
+      f.lens = f.toLens;
+      f.progress = 1;
+      camera.position.copy(f.at);
+      camera.lookAt(f.looking);
+      if (!first) landed.current?.(f.landing);
+    } else {
+      f.from.copy(f.at);
+      f.fromLooking.copy(f.looking);
+      f.fromLens = f.lens;
+      f.progress = 0;
+    }
+    (camera as THREE.PerspectiveCamera).fov = f.lens;
+    camera.updateProjectionMatrix();
+    invalidate();
+  }, [camera, layout, cameraHeight, cameraDistance, focusId, focusHeight, focusDistance, focusFov, flightSeconds, reducedMotion, invalidate]);
   const drifting = drift && !reducedMotion;
 
   const frames = useRef({ count: 0, since: 0 });
@@ -611,8 +715,31 @@ function SkylineScene({
       state.texture.needsUpdate = true;
       state.moving = moving;
     }
+    const dimLeft = dimTo.current - uniforms.uDim.value;
+    const dimming = dimLeft !== 0;
+    if (dimming) {
+      const step = transitionSeconds > 0 ? Math.min(1, (delta * 4) / transitionSeconds) : 1;
+      uniforms.uDim.value = reducedMotion || Math.abs(dimLeft) < 0.004 ? dimTo.current : uniforms.uDim.value + dimLeft * step;
+    }
+    const f = flight.current;
+    const flying = f.progress < 1;
+    if (flying) {
+      f.progress = Math.min(1, f.progress + delta / flightSeconds);
+      // Slow away, slow in.
+      const t = f.progress < 0.5 ? 4 * f.progress ** 3 : 1 - (-2 * f.progress + 2) ** 3 / 2;
+      f.at.lerpVectors(f.from, f.to, t);
+      f.looking.lerpVectors(f.fromLooking, f.toLooking, t);
+      camera.position.copy(f.at);
+      camera.lookAt(f.looking);
+      if (f.toLens !== f.fromLens) {
+        f.lens = f.fromLens + (f.toLens - f.fromLens) * t;
+        (camera as THREE.PerspectiveCamera).fov = f.lens;
+        camera.updateProjectionMatrix();
+      }
+      if (f.progress >= 1) landed.current?.(f.landing);
+    }
     if (drifting && groupRef.current) groupRef.current.rotation.y += delta * driftSpeed;
-    if (state.moving || drifting) invalidate();
+    if (state.moving || drifting || flying || dimming) invalidate();
   });
   useEffect(() => {
     if (drifting) invalidate();
@@ -648,6 +775,7 @@ function SkylineScene({
 export function RepoSkyline({
   repos,
   highlightedIds = null,
+  flatIds = null,
   gap = 14,
   backgroundColor = '#0b0f14',
   blockColor = '#3a4756',
@@ -659,6 +787,10 @@ export function RepoSkyline({
   driftSpeed = 0.02,
   transitionSeconds = 0.5,
   cameraPose,
+  focusId = null,
+  focusPose,
+  flightSeconds = 1.4,
+  onFlightEnd,
   fog = true,
   icons,
   onStats,
@@ -679,7 +811,7 @@ export function RepoSkyline({
         flat
         frameloop="demand"
         dpr={[1, 1.5]}
-        camera={{ fov: 38 }}
+        camera={{ fov: SKYLINE_FOV }}
         style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
       >
         <color attach="background" args={[backgroundColor]} />
@@ -687,6 +819,8 @@ export function RepoSkyline({
         <SkylineScene
           layout={layout}
           highlightedIds={highlightedIds}
+          flatIds={flatIds}
+          backgroundColor={backgroundColor}
           blockColor={blockColor}
           highlightColor={highlightColor}
           dimBrightness={dimBrightness}
@@ -697,6 +831,12 @@ export function RepoSkyline({
           transitionSeconds={transitionSeconds}
           cameraHeight={cameraPose?.height ?? 0.09}
           cameraDistance={cameraPose?.distance ?? 0.5}
+          focusId={focusId}
+          focusHeight={focusPose?.height ?? 1.0}
+          focusDistance={focusPose?.distance ?? 1.1}
+          focusFov={focusPose?.fov ?? SKYLINE_FOV}
+          flightSeconds={flightSeconds}
+          onFlightEnd={onFlightEnd}
           icons={icons}
           onStats={onStats}
         >
