@@ -163,3 +163,18 @@ export type {
   VisualizationIntent,
   ResolvedVisualizationState,
 } from './utils/visualizationResolution';
+
+// Many repositories as one cheap backdrop, and something to walk its streets
+export { RepoSkyline, SkylineWalker, layoutSkyline, findStreetPath, useSkylineLayout } from './components/RepoSkyline';
+export type {
+  RepoSkylineProps,
+  SkylineRepo,
+  SkylineBlock,
+  SkylineStats,
+  SkylineLayout,
+  SkylineStreets,
+  SkylinePoint,
+  PlacedRepo,
+  SkylineWalkerProps,
+  SkylineWalkerStatus,
+} from './components/RepoSkyline';

@@ -119,3 +119,7 @@ export type {
   CrossSourceDiff,
   MultiSourceCityDiff,
 } from './types/cityTransition.js';
+
+// A repository's city as the few blocks a skyline of many repositories draws it with
+export { deriveSkylineRepo, findPackageRoots, guessPackageIcon } from './skyline.js';
+export type { SkylineBlock, SkylineRepo, DeriveSkylineOptions } from './skyline.js';
