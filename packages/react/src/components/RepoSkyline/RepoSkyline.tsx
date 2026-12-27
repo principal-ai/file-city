@@ -8,7 +8,7 @@
  * writes one value per repository and never touches the blocks.
  */
 
-import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { SkylineBlock, SkylineRepo } from '@principal-ai/file-city-builder';
@@ -65,8 +65,14 @@ export interface RepoSkylineProps {
    * longer side. Default `{ height: 1.0, distance: 1.1 }`: above and in front, looking down at it.
    * `fov` is the lens it has there, in degrees, changed on the way: give the pose and lens of
    * another view of the same repository and the flight ends on exactly that view.
+   *
+   * Two more for a view that is not this canvas's own. `shift` moves the camera and what it looks
+   * at together, toward the viewer, in the same multiples: a view that looks past the middle of the
+   * repository. `frame` is for a view in a smaller frame than this canvas, one that starts `top`
+   * pixels down it and ends `bottom` pixels from its foot: the pose is drawn as that frame has it,
+   * with this canvas showing what is around the frame.
    */
-  focusPose?: { height: number; distance: number; fov?: number };
+  focusPose?: { height: number; distance: number; fov?: number; shift?: number; frame?: { top?: number; bottom?: number } };
   /** Seconds a flight takes. Default 1.4. */
   flightSeconds?: number;
   /** Told when a flight lands, with the repository landed on, or null for the whole skyline. */
@@ -495,6 +501,9 @@ interface SkylineSceneProps {
   focusHeight: number;
   focusDistance: number;
   focusFov: number;
+  focusShift: number;
+  focusTop: number;
+  focusBottom: number;
   flightSeconds: number;
   onFlightEnd?: (focusId: string | null) => void;
   icons?: Record<string, string>;
@@ -521,6 +530,9 @@ function SkylineScene({
   focusHeight,
   focusDistance,
   focusFov,
+  focusShift,
+  focusTop,
+  focusBottom,
   flightSeconds,
   onFlightEnd,
   icons,
@@ -651,9 +663,36 @@ function SkylineScene({
     toLens: SKYLINE_FOV,
     progress: 1,
     landing: null as string | null,
+    // The frame the pose is drawn for, as pixels in from the canvas's top and foot.
+    top: 0,
+    bottom: 0,
+    fromTop: 0,
+    fromBottom: 0,
+    toTop: 0,
+    toBottom: 0,
   });
+  const size = useThree(state => state.size);
+  // The lens is set for the frame, and the canvas is given the wider view that has the frame's in
+  // it where the frame is. With no frame it is the canvas's own view.
+  const drawFrame = useCallback(() => {
+    const f = flight.current;
+    const lens = camera as THREE.PerspectiveCamera;
+    const inside = size.height - f.top - f.bottom;
+    if ((f.top === 0 && f.bottom === 0) || inside <= 1 || size.height <= 0) {
+      if (lens.view?.enabled) lens.clearViewOffset();
+      return;
+    }
+    const part = inside / size.height;
+    lens.setViewOffset(size.width * part, inside, (size.width / 2) * (part - 1), -f.top, size.width, size.height);
+  }, [camera, size]);
+  useLayoutEffect(() => {
+    drawFrame();
+    invalidate();
+  }, [drawFrame, invalidate]);
   const landed = useRef(onFlightEnd);
   landed.current = onFlightEnd;
+  const drawFrameNow = useRef(drawFrame);
+  drawFrameNow.current = drawFrame;
   useLayoutEffect(() => {
     const { size, tallest } = layout;
     const f = flight.current;
@@ -662,11 +701,15 @@ function SkylineScene({
       const side = Math.max(on.repo.width, on.repo.depth);
       const x = on.x + on.repo.width / 2;
       const z = on.z + on.repo.depth / 2;
-      f.to.set(x, side * focusHeight, z + side * focusDistance);
-      f.toLooking.set(x, 0, z);
+      f.to.set(x, side * focusHeight, z + side * (focusDistance + focusShift));
+      f.toLooking.set(x, 0, z + side * focusShift);
       f.toLens = focusFov;
+      f.toTop = focusTop;
+      f.toBottom = focusBottom;
     } else {
       f.toLens = SKYLINE_FOV;
+      f.toTop = 0;
+      f.toBottom = 0;
       f.to.set(0, size * cameraHeight + tallest, size * cameraDistance);
       f.toLooking.set(0, tallest * 0.5, size * 0.05);
     }
@@ -680,6 +723,8 @@ function SkylineScene({
       f.at.copy(f.to);
       f.looking.copy(f.toLooking);
       f.lens = f.toLens;
+      f.top = f.toTop;
+      f.bottom = f.toBottom;
       f.progress = 1;
       camera.position.copy(f.at);
       camera.lookAt(f.looking);
@@ -688,12 +733,15 @@ function SkylineScene({
       f.from.copy(f.at);
       f.fromLooking.copy(f.looking);
       f.fromLens = f.lens;
+      f.fromTop = f.top;
+      f.fromBottom = f.bottom;
       f.progress = 0;
     }
     (camera as THREE.PerspectiveCamera).fov = f.lens;
     camera.updateProjectionMatrix();
+    drawFrameNow.current();
     invalidate();
-  }, [camera, layout, cameraHeight, cameraDistance, focusId, focusHeight, focusDistance, focusFov, flightSeconds, reducedMotion, invalidate]);
+  }, [camera, layout, cameraHeight, cameraDistance, focusId, focusHeight, focusDistance, focusFov, focusShift, focusTop, focusBottom, flightSeconds, reducedMotion, invalidate]);
   const drifting = drift && !reducedMotion;
 
   const frames = useRef({ count: 0, since: 0 });
@@ -735,6 +783,11 @@ function SkylineScene({
         f.lens = f.fromLens + (f.toLens - f.fromLens) * t;
         (camera as THREE.PerspectiveCamera).fov = f.lens;
         camera.updateProjectionMatrix();
+      }
+      if (f.toTop !== f.fromTop || f.toBottom !== f.fromBottom) {
+        f.top = f.fromTop + (f.toTop - f.fromTop) * t;
+        f.bottom = f.fromBottom + (f.toBottom - f.fromBottom) * t;
+        drawFrame();
       }
       if (f.progress >= 1) landed.current?.(f.landing);
     }
@@ -835,6 +888,9 @@ export function RepoSkyline({
           focusHeight={focusPose?.height ?? 1.0}
           focusDistance={focusPose?.distance ?? 1.1}
           focusFov={focusPose?.fov ?? SKYLINE_FOV}
+          focusShift={focusPose?.shift ?? 0}
+          focusTop={focusPose?.frame?.top ?? 0}
+          focusBottom={focusPose?.frame?.bottom ?? 0}
           flightSeconds={flightSeconds}
           onFlightEnd={onFlightEnd}
           icons={icons}
