@@ -33,6 +33,12 @@ export interface RepoSkylineProps {
    * it stood. For when something finer is drawn over a repository, standing on its blocks' ground.
    */
   flatIds?: ReadonlySet<string> | null;
+  /**
+   * Repositories drawn in their blocks' own colours, where the blocks have them. The others are
+   * in their repository's colour or the skyline's. Left out, every block with a colour has it:
+   * give a set to keep a skyline of many in one colour and show only the one looked at in its own.
+   */
+  ownColorIds?: ReadonlySet<string> | null;
   /** Space between repositories, in the same units as their footprints. */
   gap?: number;
   backgroundColor?: string;
@@ -486,6 +492,7 @@ interface SkylineSceneProps {
   layout: SkylineLayout;
   highlightedIds: ReadonlySet<string> | null;
   flatIds: ReadonlySet<string> | null;
+  ownColorIds: ReadonlySet<string> | null | undefined;
   backgroundColor: string;
   blockColor: string;
   highlightColor: string;
@@ -515,6 +522,7 @@ function SkylineScene({
   layout,
   highlightedIds,
   flatIds,
+  ownColorIds,
   backgroundColor,
   blockColor,
   highlightColor,
@@ -591,19 +599,13 @@ function SkylineScene({
   // The blocks are written once. Nothing after this moves them: state changes go through the texture.
   useLayoutEffect(() => {
     const matrix = new THREE.Matrix4();
-    const color = new THREE.Color();
-    const base = new THREE.Color();
     const repoIndex = new Float32Array(Math.max(1, layout.instances));
     let index = 0;
     layout.placed.forEach(({ repo, x, z }, repoAt) => {
-      base.set(repo.color ?? blockColor);
       for (const block of repo.blocks) {
         matrix.makeScale(block.width, Math.max(block.height, 0.01), block.depth);
         matrix.setPosition(x + block.x + block.width / 2, 0, z + block.z + block.depth / 2);
         mesh.setMatrixAt(index, matrix);
-        // Blocks of one repository differ a little, so they read as separate buildings.
-        const tone = 0.82 + 0.36 * (((index * 2654435761) >>> 0) / 4294967296);
-        mesh.setColorAt(index, color.copy(base).multiplyScalar(tone));
         repoIndex[index] = repoAt;
         index++;
       }
@@ -611,11 +613,29 @@ function SkylineScene({
     mesh.geometry = geometry.clone();
     mesh.geometry.setAttribute('aRepo', new THREE.InstancedBufferAttribute(repoIndex, 1));
     mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     invalidate();
     const owned = mesh.geometry;
     return () => owned.dispose();
-  }, [layout, mesh, geometry, blockColor, invalidate]);
+  }, [layout, mesh, geometry, invalidate]);
+
+  // The colours are filled apart from the places, so which repositories wear their own can change without the blocks being laid again.
+  useLayoutEffect(() => {
+    const color = new THREE.Color();
+    const base = new THREE.Color();
+    let index = 0;
+    for (const { repo } of layout.placed) {
+      const own = ownColorIds === undefined || !!ownColorIds?.has(repo.id);
+      for (const block of repo.blocks) {
+        base.set((own ? block.color : undefined) ?? repo.color ?? blockColor);
+        // Blocks of one repository differ a little, so they read as separate buildings.
+        const tone = 0.82 + 0.36 * (((index * 2654435761) >>> 0) / 4294967296);
+        mesh.setColorAt(index, color.copy(base).multiplyScalar(tone));
+        index++;
+      }
+    }
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    invalidate();
+  }, [layout, mesh, blockColor, ownColorIds, invalidate]);
 
   const dimTo = useMemo(() => ({ current: 1, started: false }), []);
   useLayoutEffect(() => {
@@ -829,6 +849,7 @@ export function RepoSkyline({
   repos,
   highlightedIds = null,
   flatIds = null,
+  ownColorIds,
   gap = 14,
   backgroundColor = '#0b0f14',
   blockColor = '#3a4756',
@@ -873,6 +894,7 @@ export function RepoSkyline({
           layout={layout}
           highlightedIds={highlightedIds}
           flatIds={flatIds}
+          ownColorIds={ownColorIds}
           backgroundColor={backgroundColor}
           blockColor={blockColor}
           highlightColor={highlightColor}

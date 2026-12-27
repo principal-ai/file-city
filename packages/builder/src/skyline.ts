@@ -12,6 +12,7 @@
  * Nothing here draws anything: it can run wherever the city data is, a server included.
  */
 
+import { getFileColor } from './config/getFileConfig.js';
 import type { CityBuilding, CityData, CityDistrict } from './types/cityData.js';
 
 /** One box of a repository in a skyline: a directory, a part of one, or a package. Placed inside the repository's footprint. */
@@ -25,6 +26,8 @@ export interface SkylineBlock {
   height: number;
   /** The name of a picture drawn flat on its roof, from the icons given to the skyline. */
   icon?: string;
+  /** Colour of this block alone. Falls back to its repository's, then the skyline's own. */
+  color?: string;
 }
 
 /** A repository as a skyline draws it: a footprint and the blocks standing on it. */
@@ -64,6 +67,35 @@ export interface DeriveSkylineOptions {
    * with `maxBlocks` are spent on whatever is in no package. See {@link findPackageRoots}.
    */
   packages?: Array<{ path: string; icon?: string }>;
+  /**
+   * Gives each block the colour of the kind of file there are most of in it, as a city colours
+   * that kind: the blocks then say what each is made of, and are near the colours of the city
+   * they stand for. Kinds that share a colour are counted together. Lists of what was installed,
+   * pictures, fonts and the like are not counted. Default false: a block has no colour of its own.
+   */
+  colorByKind?: boolean;
+}
+
+/** Files that say nothing of what a block is made of. */
+const NOT_A_KIND =
+  /(^|\/)(package-lock\.json|bun\.lockb?|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|go\.sum)$|\.(png|jpe?g|gif|webp|avif|ico|icns|svg|woff2?|ttf|otf|eot|mp4|mov|webm|mp3|wav|pdf|zip|gz|wasm|snap|map)$/i;
+
+/** The colour of the kind of file there are most of among these, or none if none of them counts. */
+function mainKindColor(buildings: CityBuilding[]): string | undefined {
+  const counts = new Map<string, number>();
+  let most: string | undefined;
+  let mostCount = 0;
+  for (const building of buildings) {
+    if (NOT_A_KIND.test(building.path)) continue;
+    const color = getFileColor(building.path);
+    const count = (counts.get(color) ?? 0) + 1;
+    counts.set(color, count);
+    if (count > mostCount) {
+      most = color;
+      mostCount = count;
+    }
+  }
+  return most;
 }
 
 /** The files that mark the directory they are in as a package. */
@@ -289,6 +321,7 @@ export function deriveSkylineRepo(city: CityData, id: string, options: DeriveSky
       depth: along - street * 2,
       height: stand(heights[index], piece),
       icon: piece.icon,
+      ...(options.colorByKind ? { color: mainKindColor(piece.buildings) } : {}),
     });
   });
 

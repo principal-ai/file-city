@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 
 import { CodeCityBuilderWithGrid } from './CodeCityBuilderWithGrid.js';
 import { buildFileSystemTreeFromFileInfoList } from './FileTreeBuilder.js';
+import { getFileColor } from './config/getFileConfig.js';
 import { deriveSkylineRepo, findPackageRoots, guessPackageIcon } from './skyline.js';
 
 function cityOf(paths: string[]) {
@@ -52,6 +53,24 @@ describe('deriveSkylineRepo', () => {
     expect(packages.map(block => block.icon).sort()).toEqual(['BookOpen', 'Server', 'Terminal']);
     const server = packages.find(block => block.icon === 'Server')!;
     expect(Math.max(...repo.blocks.map(block => block.height))).toBe(server.height);
+  });
+
+  test('colours a block by the kind of file there are most of in it, when asked', () => {
+    const paths = [
+      ...Array.from({ length: 9 }, (_, i) => `app/src/view${i}.ts`),
+      'app/src/notes.md',
+      'app/src/logo.png',
+      ...Array.from({ length: 6 }, (_, i) => `docs/page${i}.md`),
+      'docs/build.ts',
+    ];
+    const city = cityOf(paths);
+    const plain = deriveSkylineRepo(city, 'one', { maxBlocks: 2 });
+    expect(plain.blocks.every(block => block.color === undefined)).toBe(true);
+    const coloured = deriveSkylineRepo(city, 'one', { maxBlocks: 2, colorByKind: true });
+    const colours = new Set(coloured.blocks.map(block => block.color));
+    expect(colours.has(getFileColor('a.ts'))).toBe(true);
+    expect(colours.has(getFileColor('a.md'))).toBe(true);
+    expect(colours.has(undefined)).toBe(false);
   });
 
   test('finds no packages in a repository that has only one', () => {
