@@ -46,6 +46,12 @@ export interface RepoSkylineProps {
   highlightColor?: string;
   /** How bright a dimmed repository stays, 0 to 1. */
   dimBrightness?: number;
+  /**
+   * A lit repository keeps its blocks' own colours and is not turned the highlight's. For when
+   * what is lit is one repository shown in the colours of what it is made of, with the rest
+   * dimmed round it. Changed, it is eased. Default false.
+   */
+  keepColorWhenLit?: boolean;
   /** How much taller a lit repository stands: 0.5 is half as tall again. */
   highlightLift?: number;
   /** How far a dimmed repository sinks: 0.5 is to half its height. */
@@ -277,6 +283,7 @@ interface SkylineUniforms {
   uHighlight: { value: THREE.Color };
   uBackground: { value: THREE.Color };
   uDim: { value: number };
+  uKeep: { value: number };
   uLift: { value: number };
   uSink: { value: number };
 }
@@ -294,6 +301,7 @@ function createBlockMaterial(uniforms: SkylineUniforms): THREE.MeshBasicMaterial
         uniform vec3 uHighlight;
         uniform vec3 uBackground;
         uniform float uDim;
+        uniform float uKeep;
         uniform float uLift;
         uniform float uSink;`,
       )
@@ -307,7 +315,8 @@ function createBlockMaterial(uniforms: SkylineUniforms): THREE.MeshBasicMaterial
         float repoDimmed = max(-repoState, 0.0);
         // Laid flat it is ground for something else to stand on, so it gives up half its colour.
         // Dimmed, it goes toward what is behind it, so at nothing it is gone and not a black shape.
-        vColor.rgb = mix(mix(uBackground, vColor.rgb, mix(1.0, uDim, repoDimmed)), uHighlight * color.rgb, repoLit * (1.0 - 0.5 * repoFlat));`,
+        // Lit, it is the highlight's colour, or its own left as it is when that is what is kept.
+        vColor.rgb = mix(mix(uBackground, vColor.rgb, mix(1.0, uDim, repoDimmed)), mix(uHighlight * color.rgb, vColor.rgb, uKeep), repoLit * (1.0 - 0.5 * repoFlat));`,
       )
       .replace(
         '#include <begin_vertex>',
@@ -497,6 +506,7 @@ interface SkylineSceneProps {
   blockColor: string;
   highlightColor: string;
   dimBrightness: number;
+  keepColorWhenLit: boolean;
   highlightLift: number;
   dimSink: number;
   drift: boolean;
@@ -527,6 +537,7 @@ function SkylineScene({
   blockColor,
   highlightColor,
   dimBrightness,
+  keepColorWhenLit,
   highlightLift,
   dimSink,
   drift,
@@ -558,6 +569,7 @@ function SkylineScene({
       uHighlight: { value: new THREE.Color() },
       uBackground: { value: new THREE.Color() },
       uDim: { value: 1 },
+      uKeep: { value: 0 },
       uLift: { value: 0 },
       uSink: { value: 0 },
     }),
@@ -638,11 +650,13 @@ function SkylineScene({
   }, [layout, mesh, blockColor, ownColorIds, invalidate]);
 
   const dimTo = useMemo(() => ({ current: 1, started: false }), []);
+  const keepTo = useMemo(() => ({ current: 0 }), []);
   useLayoutEffect(() => {
     uniforms.uHighlight.value.set(highlightColor);
     uniforms.uBackground.value.set(backgroundColor);
     // How bright the dimmed are is moved to, not set, so they can be faded out and back.
     dimTo.current = dimBrightness;
+    keepTo.current = keepColorWhenLit ? 1 : 0;
     if (dimTo.started === false) {
       dimTo.started = true;
       uniforms.uDim.value = dimBrightness;
@@ -650,7 +664,7 @@ function SkylineScene({
     uniforms.uLift.value = highlightLift;
     uniforms.uSink.value = dimSink;
     invalidate();
-  }, [uniforms, highlightColor, backgroundColor, dimBrightness, highlightLift, dimSink, dimTo, invalidate]);
+  }, [uniforms, highlightColor, backgroundColor, dimBrightness, keepColorWhenLit, highlightLift, dimSink, dimTo, keepTo, invalidate]);
 
   useLayoutEffect(() => {
     const any = !!highlightedIds && highlightedIds.size > 0;
@@ -789,6 +803,12 @@ function SkylineScene({
       const step = transitionSeconds > 0 ? Math.min(1, (delta * 4) / transitionSeconds) : 1;
       uniforms.uDim.value = reducedMotion || Math.abs(dimLeft) < 0.004 ? dimTo.current : uniforms.uDim.value + dimLeft * step;
     }
+    const keepLeft = keepTo.current - uniforms.uKeep.value;
+    const keeping = keepLeft !== 0;
+    if (keeping) {
+      const step = transitionSeconds > 0 ? Math.min(1, (delta * 4) / transitionSeconds) : 1;
+      uniforms.uKeep.value = reducedMotion || Math.abs(keepLeft) < 0.004 ? keepTo.current : uniforms.uKeep.value + keepLeft * step;
+    }
     const f = flight.current;
     const flying = f.progress < 1;
     if (flying) {
@@ -812,7 +832,7 @@ function SkylineScene({
       if (f.progress >= 1) landed.current?.(f.landing);
     }
     if (drifting && groupRef.current) groupRef.current.rotation.y += delta * driftSpeed;
-    if (state.moving || drifting || flying || dimming) invalidate();
+    if (state.moving || drifting || flying || dimming || keeping) invalidate();
   });
   useEffect(() => {
     if (drifting) invalidate();
@@ -855,6 +875,7 @@ export function RepoSkyline({
   blockColor = '#3a4756',
   highlightColor = '#7cc4ff',
   dimBrightness = 0.35,
+  keepColorWhenLit = false,
   highlightLift = 0.5,
   dimSink = 0.55,
   drift = false,
@@ -899,6 +920,7 @@ export function RepoSkyline({
           blockColor={blockColor}
           highlightColor={highlightColor}
           dimBrightness={dimBrightness}
+          keepColorWhenLit={keepColorWhenLit}
           highlightLift={highlightLift}
           dimSink={dimSink}
           drift={drift}
