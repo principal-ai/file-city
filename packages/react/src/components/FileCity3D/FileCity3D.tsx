@@ -31,6 +31,7 @@ import { CityContent } from './CityContent';
 import type { DirectoryOutlineLiftTargets } from './CityContent';
 export type { DirectoryOutlineLiftTargets };
 import { CityLights } from './CityLights';
+import { CityDepthOfFieldContext, CityLookContext, type CityLook } from './CityLook';
 
 // Extend JSX with Three.js elements
 /* eslint-disable react/no-unknown-property */
@@ -3257,6 +3258,19 @@ export interface FileCity3DProps {
    * ignored when `citySources` is set.
    */
   children?: React.ReactNode;
+  /**
+   * How the city is lit and finished. `cinematic` (the default) lights the
+   * buildings, casts soft shadows, darkens the gaps between buildings and
+   * applies a tone curve that keeps hues. `flat` draws unlit colours exactly
+   * as given, with no shadows, and costs less to draw.
+   */
+  look?: CityLook;
+  /**
+   * With the cinematic look, blur what is nearer or farther than the middle
+   * of the city, like a photograph of a model. It blurs labels too, so it is
+   * for stills and video. Ignored with the flat look.
+   */
+  depthOfField?: boolean;
 }
 
 /**
@@ -3419,6 +3433,8 @@ export function FileCity3D({
   modifiedFiles,
   transitionProgress,
   children,
+  look = 'cinematic',
+  depthOfField = false,
 }: FileCity3DProps) {
   const [hoveredBuilding, setHoveredBuilding] = useState<CityBuilding | null>(null);
   const [internalIsGrown, setInternalIsGrown] = useState(false);
@@ -3691,6 +3707,8 @@ export function FileCity3D({
           transition: onCameraReadyProp ? 'none' : 'opacity 0.1s ease-in',
         }}
       >
+        <CityLookContext.Provider value={look}>
+        <CityDepthOfFieldContext.Provider value={depthOfField}>
         {hasSources ? (
           <MultiCityScene
             sources={citySources!}
@@ -3780,6 +3798,8 @@ export function FileCity3D({
             )}
           </>
         )}
+        </CityDepthOfFieldContext.Provider>
+        </CityLookContext.Provider>
       </Canvas>
       )}
       {showInfoPanel && <InfoPanel building={resolvedSelection.building} />}

@@ -25,6 +25,7 @@ import { BatchedText, Text as TroikaText } from 'troika-three-text';
 import type { ThreeElements } from '@react-three/fiber';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
+import { useCityLook } from './CityLook';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import {
   getLayerMatchesForPath,
@@ -841,7 +842,8 @@ function InstancedBuildings({
   const tempObject = useMemo(() => new THREE.Object3D(), []);
   const tempColor = useMemo(() => new THREE.Color(), []);
   const invalidate = useThree((s) => s.invalidate);
-  const buildingMaterialRef = useRef<THREE.MeshBasicMaterial>(null);
+  const buildingMaterialRef = useRef<THREE.MeshBasicMaterial | THREE.MeshStandardMaterial>(null);
+  const look = useCityLook();
   const cityDimRef = useRef(1);
   const cityDimTargetRef = useRef(1);
   const dimEaseRef = useRef<{ start: number; from: number; to: number } | null>(null);
@@ -1063,6 +1065,22 @@ function InstancedBuildings({
         '#include <color_fragment>\ndiffuseColor.a *= vInstanceAlpha;\nif (diffuseColor.a < 0.004) discard;',
       );
   }, []);
+
+  // A building that has faded out should not leave a shadow behind. The shadow pass draws with
+  // a material of its own, so it needs the same per-building opacity to know which ones to skip.
+  const shadowMaterial = useMemo(() => {
+    const made = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    made.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nattribute float instanceAlpha;\nvarying float vInstanceAlpha;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvInstanceAlpha = instanceAlpha;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vInstanceAlpha;')
+        .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (vInstanceAlpha < 0.5) discard;');
+    };
+    return made;
+  }, []);
+  useEffect(() => () => shadowMaterial.dispose(), [shadowMaterial]);
 
   const buildingData = useMemo(() => {
     const staggerStep = resolveStaggerDelay(animationConfig, staggerIndices.length);
@@ -1360,9 +1378,26 @@ function InstancedBuildings({
         onPointerOut={handlePointerOut}
         onClick={handleClick}
         frustumCulled={false}
+        castShadow={look === 'cinematic'}
+        receiveShadow={look === 'cinematic'}
+        customDepthMaterial={shadowMaterial}
       >
         <boxGeometry args={[1, 1, 1]} />
-        <meshBasicMaterial ref={buildingMaterialRef} onBeforeCompile={patchMaterial} />
+        {look === 'cinematic' ? (
+          <meshStandardMaterial
+            key="lit"
+            ref={buildingMaterialRef as React.Ref<THREE.MeshStandardMaterial>}
+            roughness={0.5}
+            metalness={0}
+            onBeforeCompile={patchMaterial}
+          />
+        ) : (
+          <meshBasicMaterial
+            key="flat"
+            ref={buildingMaterialRef as React.Ref<THREE.MeshBasicMaterial>}
+            onBeforeCompile={patchMaterial}
+          />
+        )}
       </instancedMesh>
 
       <BuildingEdges
