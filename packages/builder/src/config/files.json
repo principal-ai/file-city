@@ -265,6 +265,16 @@
       "description": "Rust source files",
       "category": "Backend"
     },
+    ".blood": {
+      "primary": {
+        "color": "#D7263D",
+        "renderStrategy": "fill",
+        "opacity": 1.0
+      },
+      "displayName": "Blood",
+      "description": "Blood source files",
+      "category": "Backend"
+    },
     ".php": {
       "primary": {
         "color": "#4F5D95",
